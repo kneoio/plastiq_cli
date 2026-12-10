@@ -9,8 +9,7 @@ Get the file for your system from the [latest release](../../releases/latest):
 | System | File |
 |---|---|
 | Windows | `plastiq-windows-x86_64.msi` (installer, adds plastiq to PATH), `plastiq-windows-x86_64.exe`, `.zip` |
-| Ubuntu / Debian | `plastiq_<version>_amd64.deb`, `plastiq_<version>_arm64.deb` (`sudo apt install ./file.deb`) |
-| Linux | `plastiq-linux-x86_64.tar.gz`, `plastiq-linux-aarch64.tar.gz` |
+| Ubuntu / Debian | `plastiq_<version>_amd64.deb` (`sudo apt install ./file.deb`) |
 | macOS | `plastiq-macos-arm64.tar.gz`, `plastiq-macos-x86_64.tar.gz` |
 
 Then run `plastiq` in a terminal.
