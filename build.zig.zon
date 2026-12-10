@@ -3,18 +3,9 @@
     .version = "0.1.0",
     .dependencies = .{
         .opus = .{ .path = "third_party/opus" },
-        .ogg = .{
-            .url = "https://downloads.xiph.org/releases/ogg/libogg-1.3.5.tar.gz",
-            .hash = "N-V-__8AABsPHwC6xhsBCVUmbGK3s22p1w3USXqO17rnHR0k",
-        },
-        .opusfile = .{
-            .url = "https://downloads.xiph.org/releases/opus/opusfile-0.12.tar.gz",
-            .hash = "N-V-__8AALmIHQC8i9S9hSnToxXxs8c9ZQkzIEqHHkDYocYb",
-        },
-        .opusenc = .{
-            .url = "https://downloads.xiph.org/releases/opus/libopusenc-0.2.1.tar.gz",
-            .hash = "N-V-__8AAGAhGADJtKffhipaD0W3gdI6HH7T_gBGNcF2IXFh",
-        },
+        .ogg = .{ .path = "third_party/ogg" },
+        .opusfile = .{ .path = "third_party/opusfile" },
+        .opusenc = .{ .path = "third_party/opusenc" },
     },
     .minimum_zig_version = "0.17.1",
     .fingerprint = 0xe00ef07a0ba28711,
