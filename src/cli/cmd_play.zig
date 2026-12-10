@@ -219,7 +219,7 @@ fn tagsLine(line: *Line, it: *core.player.Item, info: ?core.models.SongInfo) !vo
     if (i.mood) |m| try pill(line, lower(&lb, m), null, null);
 }
 
-fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: *const Meter, volume: u32) !void {
+fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: *const Meter, volume: u32, frame: usize) !void {
     const gpa = ctx.gpa;
     const st = p.state();
     const cur = p.current() orelse return;
@@ -229,7 +229,8 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
     var b2: [16]u8 = undefined;
     const pos = clock(&b1, st.position);
     const dur = if (st.duration) |d| clock(&b2, d) else "--:--";
-    const icon: []const u8 = if (st.finished) "■" else if (!st.playing) "⏸" else if (st.buffering) "…" else "▶";
+    const waiting = st.playing and !st.finished and (st.buffering or p.audible == null);
+    const icon: []const u8 = if (st.finished) "■" else if (!st.playing) "⏸" else if (waiting) spin_frames[frame % spin_frames.len] else "▶";
     const next_title = if (p.nextItem()) |n| n.title else "none";
 
     var l1 = Line{ .gpa = gpa, .max = cols };
@@ -459,6 +460,39 @@ fn chooseSource(ctx: *main.Ctx) !?[]u8 {
     }
 }
 
+const spin_frames = [_][]const u8{ "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" };
+
+const Spinner = struct {
+    io: std.Io,
+    label: []const u8,
+    stop_flag: std.atomic.Value(bool) = .init(false),
+    thread: ?std.Thread = null,
+
+    fn loop(self: *Spinner) void {
+        const f = std.Io.File.stderr();
+        var i: usize = 0;
+        while (!self.stop_flag.load(.acquire)) : (i += 1) {
+            var b: [96]u8 = undefined;
+            const line = std.fmt.bufPrint(&b, "\r{s} {s}", .{ spin_frames[i % spin_frames.len], self.label }) catch "";
+            f.writeStreamingAll(self.io, line) catch {};
+            self.io.sleep(.fromMilliseconds(80), .awake) catch {};
+        }
+        f.writeStreamingAll(self.io, "\r\x1b[K") catch {};
+    }
+
+    fn start(self: *Spinner) void {
+        const tty = std.Io.File.stderr().isTty(self.io) catch false;
+        if (!tty) return;
+        self.thread = std.Thread.spawn(.{}, loop, .{self}) catch null;
+    }
+
+    fn stop(self: *Spinner) void {
+        self.stop_flag.store(true, .release);
+        if (self.thread) |t| t.join();
+        self.thread = null;
+    }
+};
+
 pub const MixStack = struct {
     gpa: std.mem.Allocator,
     client: core.mix_client.MixClient,
@@ -632,11 +666,15 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
 
     var item_list: std.ArrayList(*core.player.Item) = .empty;
     defer item_list.deinit(gpa);
+    var spinner = Spinner{ .io = ctx.io, .label = "Loading..." };
+    spinner.start();
     const built = buildItems(ctx, opts, &item_list, &svc) catch |e| {
+        spinner.stop();
         for (item_list.items) |it| player.freeItemPublic(it);
         try ctx.err.print("plastiq: cannot read items: {s}\n", .{@errorName(e)});
         return 1;
     };
+    spinner.stop();
     if (built != 0) {
         for (item_list.items) |it| player.freeItemPublic(it);
         return built;
@@ -666,7 +704,6 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
     var idle_after_finish: usize = 0;
     var meter = Meter{};
     var meter_ticks: usize = 0;
-    try ctx.out.writeAll("\n\n\n");
     while (!quit) {
         try player.tick();
         events.clearRetainingCapacity();
@@ -677,7 +714,7 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
         };
         meter_ticks += 1;
         if (meter_ticks % 2 == 0) meter.push(engine.peak.swap(0, .monotonic));
-        try drawStatus(ctx, &player, flash, &meter, engine.volume());
+        try drawStatus(ctx, &player, flash, &meter, engine.volume(), meter_ticks);
         if (player.state().finished) {
             idle_after_finish += 1;
             if (idle_after_finish > 2) break;
