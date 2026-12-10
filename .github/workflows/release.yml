@@ -68,6 +68,10 @@ jobs:
           pkg=plastiq_${version}_${arch}
           mkdir -p $pkg/DEBIAN $pkg/usr/bin
           install -m 755 zig-out/bin/plastiq $pkg/usr/bin/plastiq
+          for z in 16 32 64 128 256 512; do
+            install -Dm 644 packaging/icons/$z.png $pkg/usr/share/icons/hicolor/${z}x${z}/apps/plastiq.png
+          done
+          install -Dm 644 packaging/online.mixpla.plastiq.metainfo.xml $pkg/usr/share/metainfo/online.mixpla.plastiq.metainfo.xml
           cat > $pkg/DEBIAN/control <<EOF
           Package: plastiq
           Version: $version

@@ -122,18 +122,39 @@ fn strategyColor(buf: []u8, name: ?[]const u8) []const u8 {
 }
 
 pub const Meter = struct {
-    levels: [6]u8 = @splat(0),
+    pub const width = 8;
+    left: [width]u8 = @splat(0),
+    right: [width]u8 = @splat(0),
 
-    pub fn push(self: *Meter, peak: u32) void {
-        std.mem.copyForwards(u8, self.levels[0..5], self.levels[1..6]);
+    fn level(peak: u32) u8 {
         const f = @sqrt(@as(f32, @floatFromInt(peak)) / 32768.0);
-        self.levels[5] = @intFromFloat(@min(8.0, f * 8.0));
+        return @intFromFloat(@min(4.0, @round(f * 4.0)));
+    }
+
+    pub fn push(self: *Meter, peak_l: u32, peak_r: u32) void {
+        std.mem.copyForwards(u8, self.left[0 .. width - 1], self.left[1..width]);
+        std.mem.copyForwards(u8, self.right[0 .. width - 1], self.right[1..width]);
+        self.left[width - 1] = level(peak_l);
+        self.right[width - 1] = level(peak_r);
+    }
+
+    fn column(h: u8, bits: [4]u8) u8 {
+        var m: u8 = 0;
+        const n = @max(h, 1);
+        var i: usize = 0;
+        while (i < n) : (i += 1) m |= bits[3 - i];
+        return m;
     }
 
     pub fn write(self: *const Meter, w: *std.Io.Writer, active: bool) !void {
-        const l: usize = if (active) @max(self.levels[5], self.levels[4]) else 0;
-        const filled = (l * 6 + 4) / 8;
-        for (0..6) |i| try w.writeAll(if (i < filled) "■" else "□");
+        for (0..width) |i| {
+            const l: u8 = if (active) self.left[i] else 0;
+            const r: u8 = if (active) self.right[i] else 0;
+            const cp: u21 = 0x2800 + @as(u21, column(l, .{ 0x01, 0x02, 0x04, 0x40 })) + @as(u21, column(r, .{ 0x08, 0x10, 0x20, 0x80 }));
+            var buf: [4]u8 = undefined;
+            const n = std.unicode.utf8Encode(cp, &buf) catch 0;
+            try w.writeAll(buf[0..n]);
+        }
     }
 };
 
@@ -164,6 +185,17 @@ const Line = struct {
             self.vis += 1;
             i = end;
         }
+    }
+
+    fn cut(self: *Line, s: []const u8, n: usize) !void {
+        const total = std.unicode.utf8CountCodepoints(s) catch s.len;
+        if (total <= n) return self.text(s);
+        if (n == 0) return;
+        var i: usize = 0;
+        var k: usize = 0;
+        while (k < n - 1 and i < s.len) : (k += 1) i += std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
+        try self.text(s[0..@min(i, s.len)]);
+        try self.text("…");
     }
 
     fn print(self: *Line, comptime fmt: []const u8, args: anytype) !void {
@@ -217,6 +249,10 @@ fn tagsLine(line: *Line, it: *core.player.Item, info: ?core.models.SongInfo) !vo
     if (i.mood) |m| try pill(line, lower(&lb, m), null, null);
 }
 
+fn cc(s: []const u8) usize {
+    return std.unicode.utf8CountCodepoints(s) catch s.len;
+}
+
 fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: *const Meter, volume: u32, frame: usize) !void {
     const gpa = ctx.gpa;
     const st = p.state();
@@ -238,19 +274,34 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
     defer mw.deinit();
     try meter.write(&mw.writer, st.playing and !st.finished);
     try l1.raw(mw.written());
-    l1.vis += 6;
-    try l1.print(" {d}/{d} {s} {s}/{s} vol {d}% | next: {s} | shuffle {s} repeat {s} mix {s}", .{
-        st.index + 1,
-        st.count,
-        cur.title,
-        pos,
-        dur,
-        volume,
-        next_title,
+    l1.vis += Meter.width;
+    var hb: [32]u8 = undefined;
+    const head = std.fmt.bufPrint(&hb, " {d}/{d} ", .{ st.index + 1, st.count }) catch "";
+    var tb: [96]u8 = undefined;
+    const tail = std.fmt.bufPrint(&tb, " {s}/{s} vol {d}% | next: ", .{ pos, dur, volume }) catch "";
+    var ob: [96]u8 = undefined;
+    const opts = std.fmt.bufPrint(&ob, " | shuffle {s} repeat {s} mix {s}", .{
         if (st.shuffle) "on" else "off",
         @tagName(st.repeat),
         if (p.mix_on) "on" else "off",
-    });
+    }) catch "";
+    const flash_len = if (flash.len > 0) 3 + (std.unicode.utf8CountCodepoints(flash) catch flash.len) else 0;
+    const fixed = l1.vis + cc(head) + cc(tail) + cc(opts) + flash_len;
+    const avail = cols -| fixed;
+    const title_len = cc(cur.title);
+    const next_len = cc(next_title);
+    var title_room = title_len;
+    var next_room = next_len;
+    if (title_len + next_len > avail) {
+        title_room = @min(title_len, @max(8, avail / 2));
+        next_room = avail -| title_room;
+    }
+    try l1.raw("");
+    try l1.text(head);
+    try l1.cut(cur.title, title_room);
+    try l1.text(tail);
+    try l1.cut(next_title, next_room);
+    try l1.text(opts);
     if (flash.len > 0) try l1.print(" | {s}", .{flash});
 
     var l2 = Line{ .gpa = gpa, .max = cols };
@@ -720,7 +771,7 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
             else => {},
         };
         meter_ticks += 1;
-        if (meter_ticks % 2 == 0) meter.push(engine.peak.swap(0, .monotonic));
+        meter.push(engine.peak_l.swap(0, .monotonic), engine.peak_r.swap(0, .monotonic));
         try drawStatus(ctx, &player, flash, &meter, engine.volume(), meter_ticks);
         if (player.state().finished) {
             idle_after_finish += 1;

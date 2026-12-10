@@ -56,7 +56,8 @@ pub const Engine = struct {
     thread: ?std.Thread = null,
     quit: std.atomic.Value(bool) = .init(false),
     staging: []i16,
-    peak: std.atomic.Value(u32) = .init(0),
+    peak_l: std.atomic.Value(u32) = .init(0),
+    peak_r: std.atomic.Value(u32) = .init(0),
     volume_pct: std.atomic.Value(u32) = .init(100),
 
     pub fn init(gpa: Allocator, io: Io) !*Engine {
@@ -130,9 +131,15 @@ pub const Engine = struct {
             if (vol < 100) {
                 for (out[0 .. n * 2]) |*v| v.* = @intCast(@divTrunc(@as(i32, v.*) * @as(i32, @intCast(vol)), 100));
             }
-            var pk: u32 = 0;
-            for (out[0 .. n * 2]) |v| pk = @max(pk, @abs(@as(i32, v)));
-            _ = self.peak.fetchMax(pk, .monotonic);
+            var pl: u32 = 0;
+            var pr: u32 = 0;
+            var k: usize = 0;
+            while (k < n) : (k += 1) {
+                pl = @max(pl, @abs(@as(i32, out[k * 2])));
+                pr = @max(pr, @abs(@as(i32, out[k * 2 + 1])));
+            }
+            _ = self.peak_l.fetchMax(pl, .monotonic);
+            _ = self.peak_r.fetchMax(pr, .monotonic);
             self.pruneMarks();
             self.underrun = n < frames and !self.exhaustedLocked();
         }

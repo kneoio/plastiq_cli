@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="console-application">
+  <id>online.mixpla.plastiq</id>
+  <name>Plastiq</name>
+  <summary>Command line player for Mixpla songs and local music</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <description>
+    <p>Plays your Mixpla songs and local music in the terminal, with mixed transitions.</p>
+  </description>
+  <icon type="stock">plastiq</icon>
+  <provides>
+    <binary>plastiq</binary>
+  </provides>
+</component>
