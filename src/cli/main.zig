@@ -20,17 +20,30 @@ pub const Ctx = struct {
 };
 
 const usage =
-    \\usage: plastiq [--json] [-v] <command> [args]
+    \\usage: plastiq [command]
     \\
-    \\commands:
-    \\  login [email] | logout | whoami
-    \\  library [--tempo slow,medium,fast] [--mood m] [--genre g] | library get <slug>
-    \\  play [folder|file|mixpla:all|mixpla:<slug>]... [--mix] [--mix-chance 0.7] [--shuffle] [--repeat off|all|one]
-    \\        without a source, choose one: My Cloud (Mixpla) or a folder on this computer
-    \\        keys: space pause, n/p next/previous, left/right seek, s shuffle, r repeat,
-    \\        m mixing, +/- mix chance, l mix log, esc or q quit
-    \\  log [-f] | cache clear [pcm|cloud|mixes]
-    \\  config show|path|set <key> <value>
+    \\  plastiq               play your Mixpla songs, mixed (sign in first)
+    \\  plastiq play [path]   play a folder or file; "plastiq play mixpla" for your songs
+    \\  plastiq login | logout | whoami
+    \\  plastiq library       list your Mixpla songs
+    \\  plastiq log | cache clear | config
+    \\
+    \\while playing: space pause, n next, p previous, q quit
+    \\more: plastiq help play
+    \\
+;
+
+const play_usage =
+    \\usage: plastiq play [folder|file|mixpla|mixpla:<slug>]... [options]
+    \\
+    \\  --no-mix              play without mixing (mixing is on when signed in)
+    \\  --mix-chance 0.7      how often songs are mixed
+    \\  --shuffle             shuffle the songs
+    \\  --repeat off|all|one
+    \\  --tempo slow,medium,fast  --mood m  --genre g   filter Mixpla songs
+    \\
+    \\keys: space pause, n/p next/previous, left/right seek, s shuffle, r repeat,
+    \\      m mixing, +/- mix chance, l mix log, esc or q quit
     \\
 ;
 
@@ -67,13 +80,12 @@ pub fn main(init: std.process.Init) !u8 {
         .err = err,
     };
 
-    if (parsed.rest.len == 0) {
-        try err.writeAll(usage);
-        return 2;
-    }
+    if (parsed.rest.len == 0) return cmd_play.run(&ctx, &.{});
     const cmd = parsed.rest[0];
     if (std.mem.eql(u8, cmd, "help") or std.mem.eql(u8, cmd, "--help") or std.mem.eql(u8, cmd, "-h")) {
-        try out.writeAll(usage);
+        if (parsed.rest.len > 1 and std.mem.eql(u8, parsed.rest[1], "play")) {
+            try out.writeAll(play_usage);
+        } else try out.writeAll(usage);
         return 0;
     }
     const rest = parsed.rest[1..];

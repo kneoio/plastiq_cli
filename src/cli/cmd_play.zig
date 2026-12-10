@@ -4,11 +4,13 @@ const main = @import("main.zig");
 const term_mod = @import("term.zig");
 const services = @import("services.zig");
 const cmd_library = @import("cmd_library.zig");
+const cmd_auth = @import("cmd_auth.zig");
 
 const audio_exts = [_][]const u8{ ".wav", ".mp3", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".wma", ".aif", ".aiff" };
 
 pub const Options = struct {
     mix: bool = false,
+    no_mix: bool = false,
     mix_chance: ?f64 = null,
     shuffle: bool = false,
     repeat: core.player.Repeat = .off,
@@ -27,6 +29,8 @@ pub fn parseOptions(gpa: std.mem.Allocator, args: []const []const u8) !Options {
         if (try o.filter.take(gpa, args, &i)) continue;
         if (std.mem.eql(u8, a, "--mix")) {
             o.mix = true;
+        } else if (std.mem.eql(u8, a, "--no-mix")) {
+            o.no_mix = true;
         } else if (std.mem.eql(u8, a, "-o")) {
             i += 1;
             if (i >= args.len) return error.MissingValue;
@@ -236,10 +240,24 @@ fn listEntries(gpa: std.mem.Allocator, io: std.Io, cwd: []const u8, out: *std.Ar
     }
 }
 
+const SignedOutChoice = enum { sign_in, folder, quit };
+
+fn askSignedOut(ctx: *main.Ctx) !SignedOutChoice {
+    try ctx.out.writeAll("You are not signed in.\n  1) Sign in to play your Mixpla songs\n  2) Play a folder on this computer\nChoice [1]: ");
+    try ctx.out.flush();
+    var buf: [128]u8 = undefined;
+    var stdin = std.Io.File.stdin().reader(ctx.io, &buf);
+    const line = stdin.interface.takeDelimiter('\n') catch return .quit;
+    const l = std.mem.trim(u8, line orelse return .quit, " \t\r");
+    if (l.len == 0 or l[0] == '1') return .sign_in;
+    if (l[0] == '2') return .folder;
+    return .quit;
+}
+
 fn chooseSource(ctx: *main.Ctx) !?[]u8 {
     const gpa = ctx.gpa;
     var tty = term_mod.Term.enter() catch {
-        try ctx.err.writeAll("usage: plastiq play <folder|file|mixpla:all|mixpla:<slug>>... [--mix] [--mix-chance 0.7] [--shuffle] [--repeat off|all|one]\n");
+        try ctx.err.writeAll("usage: plastiq play [folder|file|mixpla]\n");
         return error.NoSource;
     };
     defer tty.leave();
@@ -430,25 +448,43 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
         return 2;
     };
     defer gpa.free(opts.items);
+    defer opts.filter.deinit(gpa);
+    var svc: ?*services.Services = null;
+    defer if (svc) |sv| sv.destroy();
+    svc = try services.Services.create(ctx);
     var chosen: ?[]u8 = null;
     defer if (chosen) |c| gpa.free(c);
     if (opts.items.len == 0) {
-        chosen = (try chooseSource(ctx)) orelse return 0;
+        if (svc.?.session.signedIn()) {
+            chosen = try gpa.dupe(u8, "mixpla:all");
+        } else {
+            switch (try askSignedOut(ctx)) {
+                .quit => return 0,
+                .folder => chosen = (chooseSource(ctx) catch |e| return if (e == error.NoSource) 2 else e) orelse return 0,
+                .sign_in => {
+                    const rc = try cmd_auth.login(ctx, &.{});
+                    if (rc != 0) return rc;
+                    svc.?.destroy();
+                    svc = try services.Services.create(ctx);
+                    chosen = try gpa.dupe(u8, "mixpla:all");
+                },
+            }
+        }
         const one = try gpa.alloc([]const u8, 1);
         one[0] = chosen.?;
         gpa.free(opts.items);
         opts.items = one;
     }
-
-    defer opts.filter.deinit(gpa);
+    for (@constCast(opts.items)) |*it| {
+        if (std.mem.eql(u8, it.*, "mixpla")) it.* = "mixpla:all";
+    }
+    const signed_in = svc.?.session.signedIn();
+    const want_mix = opts.mix or (signed_in and !opts.no_mix);
 
     const cfg_path = try ctx.dirs.configFile(gpa);
     defer gpa.free(cfg_path);
     var loaded = try core.config.load(gpa, ctx.io, cfg_path, ctx.env);
     defer loaded.deinit();
-
-    var svc: ?*services.Services = null;
-    defer if (svc) |sv| sv.destroy();
 
     const store = try core.pcm_store.Store.init(gpa, ctx.io, ctx.dirs.cache, loaded.effective.pcm_cache_limit);
     defer store.deinit();
@@ -469,10 +505,7 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
     defer if (stack) |st| st.destroy();
     const chance_value = opts.mix_chance orelse loaded.effective.mix_chance;
 
-    if (opts.mix and svc == null) {
-        svc = try services.Services.create(ctx);
-        if (!svc.?.session.signedIn()) return cmd_library.signedOut(ctx);
-    }
+    if (opts.mix and !signed_in) return cmd_library.signedOut(ctx);
 
     var item_list: std.ArrayList(*core.player.Item) = .empty;
     defer item_list.deinit(gpa);
@@ -491,7 +524,7 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
     }
     if (svc) |sv| player.log = &sv.log;
     player.shuffle = opts.shuffle;
-    if (opts.mix) {
+    if (want_mix) {
         stack = try MixStack.create(ctx, svc.?, store, chance_value);
         player.mixer = stack.?.mgr;
         player.chance = &stack.?.chance;
