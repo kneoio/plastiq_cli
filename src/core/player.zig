@@ -18,6 +18,7 @@ const MixChance = @import("mix_chance.zig").MixChance;
 pub const max_skips = 2;
 
 pub const lookahead_items = 2;
+pub const announce_frames: u64 = 20 * pcm.rate;
 pub const restart_threshold: u64 = 3 * pcm.rate;
 pub const seek_step: u64 = 10 * pcm.rate;
 
@@ -448,7 +449,9 @@ pub const Player = struct {
         if (ti.kind == .clip) {
             return .{ .playing = true, .until_frames = 0, .strategy = strategy, .to_title = to.title };
         }
-        return .{ .playing = false, .until_frames = tr.a_start -| self.audible_frame, .strategy = strategy, .to_title = to.title };
+        const until = tr.a_start -| self.audible_frame;
+        if (until > announce_frames) return null;
+        return .{ .playing = false, .until_frames = until, .strategy = strategy, .to_title = to.title };
     }
 
     pub fn nextChange(self: *Player) ?NextChange {
