@@ -271,6 +271,10 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
         }
         try l2.text("  ·  ");
         try l2.text(ms.to_title);
+    } else {
+        try l2.raw("\x1b[2m");
+        try l2.text("□ mix");
+        try l2.raw("\x1b[0m");
     }
 
     var l3 = Line{ .gpa = gpa, .max = cols };
