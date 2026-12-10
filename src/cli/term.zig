@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const posix = std.posix;
+const core_c = @import("plastiq_core").c;
 
 pub const Key = union(enum) {
     char: u8,
@@ -66,23 +67,15 @@ const WinTerm = struct {
 };
 
 const PosixTerm = struct {
-    saved: ?posix.termios = null,
+    saved: ?*anyopaque = null,
 
     pub fn enter() !PosixTerm {
-        const fd = posix.STDIN_FILENO;
-        const orig = try posix.tcgetattr(fd);
-        var raw = orig;
-        raw.lflag.ICANON = false;
-        raw.lflag.ECHO = false;
-        raw.lflag.ISIG = false;
-        raw.cc[@intFromEnum(posix.V.MIN)] = 0;
-        raw.cc[@intFromEnum(posix.V.TIME)] = 0;
-        try posix.tcsetattr(fd, .FLUSH, raw);
-        return .{ .saved = orig };
+        const saved = core_c.pq_tty_raw() orelse return error.NotATerminal;
+        return .{ .saved = saved };
     }
 
     pub fn leave(self: *PosixTerm) void {
-        if (self.saved) |s| posix.tcsetattr(posix.STDIN_FILENO, .FLUSH, s) catch {};
+        if (self.saved) |sv| core_c.pq_tty_restore(sv);
         self.saved = null;
     }
 

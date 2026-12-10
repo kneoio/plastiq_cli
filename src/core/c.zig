@@ -19,3 +19,5 @@ pub extern fn pq_enc_close(e: *Enc) c_int;
 
 pub extern fn pq_probe_frames(path: [*:0]const u8) i64;
 pub extern fn pq_local_hms(unix_s: i64, h: *c_int, m: *c_int, s: *c_int) c_int;
+pub extern fn pq_tty_raw() ?*anyopaque;
+pub extern fn pq_tty_restore(saved: ?*anyopaque) void;

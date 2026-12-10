@@ -199,3 +199,35 @@ int pq_local_hms(int64_t unix_s, int *h, int *m, int *s) {
     *s = tmv.tm_sec;
     return 0;
 }
+
+#ifndef _WIN32
+#include <termios.h>
+#include <unistd.h>
+
+void *pq_tty_raw(void) {
+    struct termios *saved = malloc(sizeof(struct termios));
+    if (!saved) return NULL;
+    if (tcgetattr(STDIN_FILENO, saved) != 0) {
+        free(saved);
+        return NULL;
+    }
+    struct termios raw = *saved;
+    raw.c_lflag &= ~(ICANON | ECHO | ISIG);
+    raw.c_cc[VMIN] = 0;
+    raw.c_cc[VTIME] = 0;
+    if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) != 0) {
+        free(saved);
+        return NULL;
+    }
+    return saved;
+}
+
+void pq_tty_restore(void *saved) {
+    if (!saved) return;
+    tcsetattr(STDIN_FILENO, TCSAFLUSH, (struct termios *)saved);
+    free(saved);
+}
+#else
+void *pq_tty_raw(void) { return NULL; }
+void pq_tty_restore(void *saved) { (void)saved; }
+#endif
