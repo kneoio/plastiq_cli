@@ -41,6 +41,31 @@ jobs:
           else
             tar -czf ../../dist/plastiq-${{ matrix.name }}.tar.gz plastiq
           fi
+      - name: Debian package
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          version=$(grep -oP '\.version = "\K[^"]+' build.zig.zon)
+          arch=amd64
+          if [ "${{ matrix.name }}" = "linux-aarch64" ]; then arch=arm64; fi
+          pkg=plastiq_${version}_${arch}
+          mkdir -p $pkg/DEBIAN $pkg/usr/bin
+          install -m 755 zig-out/bin/plastiq $pkg/usr/bin/plastiq
+          cat > $pkg/DEBIAN/control <<EOF
+          Package: plastiq
+          Version: $version
+          Architecture: $arch
+          Maintainer: Plastiq <noreply@anthropic.com>
+          Depends: libc6 (>= 2.31), libasound2t64 | libasound2
+          Description: Plastiq command line player
+          EOF
+          sed -i 's/^ *//' $pkg/DEBIAN/control
+          dpkg-deb --build --root-owner-group $pkg dist/$pkg.deb
+      - name: Test the package
+        if: matrix.name == 'linux-x86_64'
+        run: |
+          sudo apt-get install -y ./dist/plastiq_*_amd64.deb
+          plastiq help
       - uses: actions/upload-artifact@v4
         with:
           name: plastiq-${{ matrix.name }}
