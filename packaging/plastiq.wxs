@@ -5,7 +5,7 @@
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Plastiq">
         <Component Id="PlastiqExe" Guid="a3c2b0d4-8e41-4d0f-b1c6-2f7d9e5a4b30">
-          <File Source="plastiq.exe" KeyPath="yes" />
+          <File Source="$(Exe)" KeyPath="yes" />
           <Environment Id="PlastiqPath" Name="PATH" Value="[INSTALLFOLDER]" Action="set" Part="last" System="yes" />
         </Component>
       </Directory>

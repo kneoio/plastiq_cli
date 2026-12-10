@@ -49,7 +49,7 @@ jobs:
           dotnet tool install --global wix --version 4.0.5
           cp zig-out/bin/plastiq.exe dist/plastiq-windows-x86_64.exe
           cp zig-out/bin/plastiq.exe packaging/plastiq.exe
-          wix build -arch x64 -d Version=$version packaging/plastiq.wxs -o dist/plastiq-windows-x86_64.msi
+          wix build -arch x64 -d Version=$version -d Exe="$(pwd -W)\\packaging\\plastiq.exe" packaging/plastiq.wxs -o dist/plastiq-windows-x86_64.msi
       - name: Test the installer
         if: runner.os == 'Windows'
         shell: pwsh
