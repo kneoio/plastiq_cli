@@ -278,29 +278,33 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
     var hb: [32]u8 = undefined;
     const head = std.fmt.bufPrint(&hb, " {d}/{d} ", .{ st.index + 1, st.count }) catch "";
     var tb: [96]u8 = undefined;
-    const tail = std.fmt.bufPrint(&tb, " {s}/{s} vol {d}% | next: ", .{ pos, dur, volume }) catch "";
     var ob: [96]u8 = undefined;
     const opts = std.fmt.bufPrint(&ob, " | shuffle {s} repeat {s} mix {s}", .{
         if (st.shuffle) "on" else "off",
         @tagName(st.repeat),
         if (p.mix_on) "on" else "off",
     }) catch "";
-    const flash_len = if (flash.len > 0) 3 + (std.unicode.utf8CountCodepoints(flash) catch flash.len) else 0;
+    const flash_len = if (flash.len > 0) 3 + cc(flash) else 0;
+    var show_next = true;
+    var tail = std.fmt.bufPrint(&tb, " {s}/{s} vol {d}% | next: ", .{ pos, dur, volume }) catch "";
+    if (l1.vis + cc(head) + cc(tail) + cc(opts) + flash_len + 16 > cols) {
+        show_next = false;
+        tail = std.fmt.bufPrint(&tb, " {s}/{s} vol {d}%", .{ pos, dur, volume }) catch "";
+    }
     const fixed = l1.vis + cc(head) + cc(tail) + cc(opts) + flash_len;
     const avail = cols -| fixed;
     const title_len = cc(cur.title);
-    const next_len = cc(next_title);
+    const next_len = if (show_next) cc(next_title) else 0;
     var title_room = title_len;
     var next_room = next_len;
     if (title_len + next_len > avail) {
-        title_room = @min(title_len, @max(8, avail / 2));
+        title_room = if (show_next) @min(title_len, @max(8, avail / 2)) else avail;
         next_room = avail -| title_room;
     }
-    try l1.raw("");
     try l1.text(head);
     try l1.cut(cur.title, title_room);
     try l1.text(tail);
-    try l1.cut(next_title, next_room);
+    if (show_next) try l1.cut(next_title, next_room);
     try l1.text(opts);
     if (flash.len > 0) try l1.print(" | {s}", .{flash});
 
