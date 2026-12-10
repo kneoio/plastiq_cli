@@ -108,6 +108,8 @@ const TagInfo = struct {
 pub const MixStage = struct {
     playing: bool,
     until_frames: u64,
+    elapsed_frames: u64 = 0,
+    total_frames: u64 = 0,
     strategy: ?[]const u8,
     to_title: []const u8,
 };
@@ -447,7 +449,7 @@ pub const Player = struct {
         const m = self.mixer orelse return null;
         const strategy = if (m.lookup(ti.item.id, to.id)) |t| t.strategy else null;
         if (ti.kind == .clip) {
-            return .{ .playing = true, .until_frames = 0, .strategy = strategy, .to_title = to.title };
+            return .{ .playing = true, .until_frames = 0, .elapsed_frames = @min(self.audible_frame, tr.duration), .total_frames = tr.duration, .strategy = strategy, .to_title = to.title };
         }
         const until = tr.a_start -| self.audible_frame;
         if (until > announce_frames) return null;

@@ -8,12 +8,14 @@ Get the file for your system from the [latest release](../../releases/latest):
 
 | System | File |
 |---|---|
-| Windows | `plastiq-windows-x86_64.zip` |
-| Linux (x86_64) | `plastiq-linux-x86_64.tar.gz` |
-| Linux (ARM64) | `plastiq-linux-aarch64.tar.gz` |
+| Windows | `plastiq-windows-x86_64.msi` (installer, adds plastiq to PATH), `plastiq-windows-x86_64.exe`, `.zip` |
+| Ubuntu / Debian | `plastiq_<version>_amd64.deb`, `plastiq_<version>_arm64.deb` (`sudo apt install ./file.deb`) |
+| Linux | `plastiq-linux-x86_64.tar.gz`, `plastiq-linux-aarch64.tar.gz` |
+| macOS | `plastiq-macos-arm64.tar.gz`, `plastiq-macos-x86_64.tar.gz` |
 
-Unpack it and run `plastiq` in a terminal.
+Then run `plastiq` in a terminal.
 
+- Windows: the files are not signed. If SmartScreen warns, click "More info", then "Run anyway".
 - Linux: sound needs ALSA or PulseAudio on the system. Songs in formats it cannot read are decoded with `ffmpeg` if installed.
 
 ## Use

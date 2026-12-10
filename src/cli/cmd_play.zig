@@ -258,7 +258,12 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
     if (p.mixStage()) |ms| {
         var cb: [32]u8 = undefined;
         if (ms.playing) {
-            try l2.text("MIXING");
+            try l2.text("MIXING ");
+            const total = @max(ms.total_frames, 1);
+            const done: usize = @intCast((ms.elapsed_frames * 6 + total / 2) / total);
+            for (0..6) |i| try l2.text(if (i < done) "■" else "□");
+            const left = (total -| ms.elapsed_frames + core.pcm.rate - 1) / core.pcm.rate;
+            try l2.print(" {d} S", .{left});
         } else {
             try l2.print("MIX IN {d} S", .{(ms.until_frames + core.pcm.rate - 1) / core.pcm.rate});
         }
