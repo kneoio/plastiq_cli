@@ -56,6 +56,7 @@ pub const Engine = struct {
     thread: ?std.Thread = null,
     quit: std.atomic.Value(bool) = .init(false),
     staging: []i16,
+    peak: std.atomic.Value(u32) = .init(0),
 
     pub fn init(gpa: Allocator, io: Io) !*Engine {
         const cap: u64 = pcm.rate;
@@ -124,6 +125,9 @@ pub const Engine = struct {
                 out[i * 2 + 1] = self.ring[p * 2 + 1];
             }
             self.r += n;
+            var pk: u32 = 0;
+            for (out[0 .. n * 2]) |v| pk = @max(pk, @abs(@as(i32, v)));
+            _ = self.peak.fetchMax(pk, .monotonic);
             self.pruneMarks();
             self.underrun = n < frames and !self.exhaustedLocked();
         }

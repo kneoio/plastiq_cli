@@ -94,7 +94,48 @@ fn clock(buf: []u8, frames: u64) []const u8 {
     return std.fmt.bufPrint(buf, "{d:0>2}:{d:0>2}", .{ s / 60, s % 60 }) catch "";
 }
 
-fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8) !void {
+const Rgb = struct { []const u8, u8, u8, u8 };
+const strategy_colors = [_]Rgb{
+    .{ "Crossfade", 0xB0, 0xBE, 0xC5 },
+    .{ "Beat Match", 0x39, 0xFF, 0x77 },
+    .{ "Kick Hold", 0xFF, 0x8A, 0x00 },
+    .{ "Bass Hold", 0xFF, 0xB3, 0x00 },
+    .{ "Pad Hold", 0x7C, 0x9C, 0xFF },
+    .{ "Pad Blend", 0x22, 0xD3, 0xEE },
+    .{ "Echo Out", 0xE8, 0x79, 0xF9 },
+    .{ "Big Echo Out", 0xFF, 0x4D, 0x9A },
+    .{ "Reverb Out", 0xA9, 0x80, 0xEF },
+    .{ "Big Reverb Out", 0x9B, 0x5C, 0xFF },
+    .{ "Filter Sweep", 0xFF, 0xE1, 0x4A },
+};
+
+fn strategyColor(buf: []u8, name: ?[]const u8) []const u8 {
+    const n = name orelse return "";
+    for (strategy_colors) |c| {
+        if (std.mem.eql(u8, c[0], n)) return std.fmt.bufPrint(buf, "\x1b[38;2;{d};{d};{d}m", .{ c[1], c[2], c[3] }) catch "";
+    }
+    return "";
+}
+
+const meter_chars = [_][]const u8{ "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█" };
+
+pub const Meter = struct {
+    levels: [6]u8 = @splat(0),
+
+    pub fn push(self: *Meter, peak: u32) void {
+        std.mem.copyForwards(u8, self.levels[0..5], self.levels[1..6]);
+        const f = @sqrt(@as(f32, @floatFromInt(peak)) / 32768.0);
+        self.levels[5] = @intFromFloat(@min(8.0, f * 8.0));
+    }
+
+    pub fn write(self: *const Meter, w: *std.Io.Writer, active: bool) !void {
+        for (self.levels) |l| {
+            if (!active or l == 0) try w.writeAll("▁") else try w.writeAll(meter_chars[l - 1]);
+        }
+    }
+};
+
+fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: *const Meter) !void {
     const st = p.state();
     const cur = p.current() orelse return;
     var b1: [16]u8 = undefined;
@@ -103,28 +144,186 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8) !void {
     const dur = if (st.duration) |d| clock(&b2, d) else "--:--";
     const icon: []const u8 = if (st.finished) "■" else if (!st.playing) "⏸" else if (st.buffering) "…" else "▶";
     const next_title = if (p.nextItem()) |n| n.title else "none";
-    var nb: [160]u8 = undefined;
     var ib: [96]u8 = undefined;
-    var mb: [32]u8 = undefined;
-    const mixword: []const u8 = if (p.mix_on) (std.fmt.bufPrint(&mb, "on {d}%", .{@as(i64, @intFromFloat(@round((if (p.chance) |c| c.value else 0) * 100)))}) catch "on") else "off";
-    try ctx.out.print("\r\x1b[K{s} {d}/{d} {s}{s} {s}/{s}{s} | next: {s} | shuffle {s} repeat {s} mix {s}{s}{s}", .{
-        icon,
+    try ctx.out.print("\r\x1b[K{s} ", .{icon});
+    try meter.write(ctx.out, st.playing and !st.finished);
+    try ctx.out.print(" {d}/{d} {s}{s} {s}/{s} | next: {s} | shuffle {s} repeat {s} mix {s}", .{
         st.index + 1,
         st.count,
         cur.title,
         infoNote(&ib, p),
         pos,
         dur,
-        if (p.playing_clip) " (mixing)" else "",
         next_title,
         if (st.shuffle) "on" else "off",
         @tagName(st.repeat),
-        mixword,
-        changeNote(&nb, p),
-        if (flash.len > 0) " | " else "",
+        if (p.mix_on) "on" else "off",
     });
-    try ctx.out.writeAll(flash);
+    if (flash.len > 0) try ctx.out.print(" | {s}", .{flash});
+    try ctx.out.writeAll("\n\r\x1b[K");
+    if (p.mixStage()) |ms| {
+        var cb: [32]u8 = undefined;
+        var tb: [32]u8 = undefined;
+        if (ms.playing) {
+            try ctx.out.writeAll("MIXING");
+        } else {
+            try ctx.out.print("MIX IN {d} S", .{(ms.until_frames + core.pcm.rate - 1) / core.pcm.rate});
+        }
+        const col = strategyColor(&cb, ms.strategy);
+        if (ms.strategy) |sname| try ctx.out.print("  ·  {s}{s}{s}", .{ col, sname, if (col.len > 0) "\x1b[0m" else "" });
+        _ = &tb;
+        try ctx.out.print("  ·  {s}", .{ms.to_title});
+    }
+    try ctx.out.writeAll("\x1b[1A");
     try ctx.out.flush();
+}
+
+fn countAudio(gpa: std.mem.Allocator, io: std.Io, path: []const u8) usize {
+    var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return 0;
+    defer dir.close(io);
+    var walker = dir.walk(gpa) catch return 0;
+    defer walker.deinit();
+    var n: usize = 0;
+    while (walker.next(io) catch null) |e| {
+        if (e.kind == .file and isAudio(e.basename)) n += 1;
+    }
+    return n;
+}
+
+const Entry = struct {
+    label: []u8,
+    path: ?[]u8,
+    kind: enum { cloud, here, up, folder },
+    count: usize = 0,
+};
+
+fn freeEntries(gpa: std.mem.Allocator, list: *std.ArrayList(Entry)) void {
+    for (list.items) |e| {
+        gpa.free(e.label);
+        if (e.path) |p| gpa.free(p);
+    }
+    list.clearRetainingCapacity();
+}
+
+fn listEntries(gpa: std.mem.Allocator, io: std.Io, cwd: []const u8, out: *std.ArrayList(Entry)) !void {
+    try out.append(gpa, .{ .label = try gpa.dupe(u8, "My Cloud"), .path = null, .kind = .cloud });
+    const here = countAudio(gpa, io, cwd);
+    try out.append(gpa, .{ .label = try gpa.dupe(u8, "Play this folder"), .path = try gpa.dupe(u8, cwd), .kind = .here, .count = here });
+    if (std.fs.path.dirname(cwd)) |parent| {
+        try out.append(gpa, .{ .label = try gpa.dupe(u8, ".."), .path = try gpa.dupe(u8, parent), .kind = .up });
+    }
+    var dir = std.Io.Dir.cwd().openDir(io, cwd, .{ .iterate = true }) catch return;
+    defer dir.close(io);
+    var names: std.ArrayList([]u8) = .empty;
+    defer {
+        for (names.items) |n| gpa.free(n);
+        names.deinit(gpa);
+    }
+    var it = dir.iterate();
+    while (it.next(io) catch null) |e| {
+        if (e.kind != .directory or e.name[0] == '.') continue;
+        try names.append(gpa, try gpa.dupe(u8, e.name));
+    }
+    std.mem.sort([]u8, names.items, {}, lessThan);
+    for (names.items) |n| {
+        const full = try std.fs.path.join(gpa, &.{ cwd, n });
+        const c = countAudio(gpa, io, full);
+        if (c == 0) {
+            gpa.free(full);
+            continue;
+        }
+        try out.append(gpa, .{ .label = try gpa.dupe(u8, n), .path = full, .kind = .folder, .count = c });
+    }
+}
+
+fn chooseSource(ctx: *main.Ctx) !?[]u8 {
+    const gpa = ctx.gpa;
+    var tty = term_mod.Term.enter() catch {
+        try ctx.err.writeAll("usage: plastiq play <folder|file|mixpla:all|mixpla:<slug>>... [--mix] [--mix-chance 0.7] [--shuffle] [--repeat off|all|one]\n");
+        return error.NoSource;
+    };
+    defer tty.leave();
+    const real = try std.Io.Dir.cwd().realPathFileAlloc(ctx.io, ".", gpa);
+    var cwd: []u8 = try gpa.dupe(u8, real);
+    gpa.free(real);
+    defer gpa.free(cwd);
+    var entries: std.ArrayList(Entry) = .empty;
+    defer {
+        freeEntries(gpa, &entries);
+        entries.deinit(gpa);
+    }
+    var sel: usize = 0;
+    var note: []const u8 = "";
+    var rescan = true;
+    while (true) {
+        if (rescan) {
+            freeEntries(gpa, &entries);
+            try listEntries(gpa, ctx.io, cwd, &entries);
+            rescan = false;
+        }
+        const rows: usize = 14;
+        const first = if (sel >= rows) sel + 1 - rows else 0;
+        try ctx.out.writeAll("\x1b[2J\x1b[H");
+        try ctx.out.writeAll("Choose source\r\n\r\nCloud\r\n");
+        for (entries.items, 0..) |e, i| {
+            if (i == 1) try ctx.out.print("\r\nOn this computer: {s}\r\n", .{cwd});
+            if (i < first or i >= first + rows) continue;
+            try ctx.out.print("{s} {s}", .{ if (i == sel) ">" else " ", e.label });
+            if (e.kind == .here or e.kind == .folder) try ctx.out.print("  ({d})", .{e.count});
+            try ctx.out.writeAll("\r\n");
+        }
+        try ctx.out.print("\r\n{s}\r\nup/down move, enter open or play, left back, q quit\r\n", .{note});
+        try ctx.out.flush();
+        const k = tty.readKey(200) orelse continue;
+        note = "";
+        switch (k) {
+            .up => sel = if (sel > 0) sel - 1 else 0,
+            .down => sel = @min(sel + 1, entries.items.len - 1),
+            .quit, .escape => return null,
+            .left => if (std.fs.path.dirname(cwd)) |parent| {
+                const np = try gpa.dupe(u8, parent);
+                gpa.free(cwd);
+                cwd = np;
+                sel = 1;
+                rescan = true;
+            },
+            .char => |ch| switch (ch) {
+                'q' => return null,
+                'k' => sel = if (sel > 0) sel - 1 else 0,
+                'j' => sel = @min(sel + 1, entries.items.len - 1),
+                127 => if (std.fs.path.dirname(cwd)) |parent| {
+                    const np = try gpa.dupe(u8, parent);
+                    gpa.free(cwd);
+                    cwd = np;
+                    sel = 1;
+                    rescan = true;
+                },
+                '\r', '\n' => {
+                    const e = entries.items[sel];
+                    switch (e.kind) {
+                        .cloud => return try gpa.dupe(u8, "mixpla:all"),
+                        .here => {
+                            if (e.count == 0) {
+                                note = "no audio in this folder";
+                            } else {
+                                try ctx.out.writeAll("\x1b[2J\x1b[H");
+                                return try gpa.dupe(u8, e.path.?);
+                            }
+                        },
+                        .up, .folder => {
+                            const np = try gpa.dupe(u8, e.path.?);
+                            gpa.free(cwd);
+                            cwd = np;
+                            sel = 1;
+                            rescan = true;
+                        },
+                    }
+                },
+                else => {},
+            },
+            else => {},
+        }
+    }
 }
 
 pub const MixStack = struct {
@@ -172,20 +371,6 @@ pub const MixStack = struct {
         self.gpa.destroy(self);
     }
 };
-
-fn changeNote(buf: []u8, p: *core.player.Player) []const u8 {
-    const nc = p.nextChange() orelse return "";
-    const st = nc.status orelse return " | mix: none";
-    return switch (st) {
-        .pending => " | mix: pending",
-        .failed => " | mix: failed",
-        .ready => std.fmt.bufPrint(buf, " | mix: ready{s}{s}{s}", .{
-            if (nc.strategy != null) " " else "",
-            nc.strategy orelse "",
-            if (nc.has_decision) (if (nc.by_ai) " (AI)" else " (rules)") else "",
-        }) catch "",
-    };
-}
 
 fn infoNote(buf: []u8, p: *core.player.Player) []const u8 {
     const m = p.mixer orelse return "";
@@ -245,9 +430,14 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
         return 2;
     };
     defer gpa.free(opts.items);
+    var chosen: ?[]u8 = null;
+    defer if (chosen) |c| gpa.free(c);
     if (opts.items.len == 0) {
-        try ctx.err.writeAll("usage: plastiq play <items>... [--mix] [--mix-chance 0.7] [--shuffle] [--repeat off|all|one]\n");
-        return 2;
+        chosen = (try chooseSource(ctx)) orelse return 0;
+        const one = try gpa.alloc([]const u8, 1);
+        one[0] = chosen.?;
+        gpa.free(opts.items);
+        opts.items = one;
     }
 
     defer opts.filter.deinit(gpa);
@@ -318,6 +508,9 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
     var flash: []const u8 = "";
     var quit = false;
     var idle_after_finish: usize = 0;
+    var meter = Meter{};
+    var meter_ticks: usize = 0;
+    try ctx.out.writeAll("\n");
     while (!quit) {
         try player.tick();
         events.clearRetainingCapacity();
@@ -326,7 +519,9 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
             .load_failed => |i| flash = std.fmt.bufPrint(&flash_buf, "cannot load {s}", .{player.queue.items[i].title}) catch "",
             else => {},
         };
-        try drawStatus(ctx, &player, flash);
+        meter_ticks += 1;
+        if (meter_ticks % 2 == 0) meter.push(engine.peak.swap(0, .monotonic));
+        try drawStatus(ctx, &player, flash, &meter);
         if (player.state().finished) {
             idle_after_finish += 1;
             if (idle_after_finish > 2) break;
@@ -335,7 +530,7 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
             if (t.readKey(50)) |k| {
                 flash = "";
                 switch (k) {
-                    .quit => quit = true,
+                    .quit, .escape => quit = true,
                     .right => try player.seekBy(true),
                     .left => try player.seekBy(false),
                     .char => |ch| switch (ch) {
@@ -386,7 +581,7 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
         }
     }
     player.stop();
-    try ctx.out.writeAll("\n");
+    try ctx.out.writeAll("\n\n");
     if (stack) |st| if (st.busy()) {
         try ctx.out.flush();
         if (tty) |*t| t.leave();

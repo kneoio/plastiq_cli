@@ -8,8 +8,6 @@ const term = @import("term.zig");
 const cmd_auth = @import("cmd_auth.zig");
 const cmd_library = @import("cmd_library.zig");
 const cmd_misc = @import("cmd_misc.zig");
-const cmd_mix = @import("cmd_mix.zig");
-const cmd_export = @import("cmd_export.zig");
 
 pub const Ctx = struct {
     gpa: std.mem.Allocator,
@@ -27,9 +25,10 @@ const usage =
     \\commands:
     \\  login [email] | logout | whoami
     \\  library [--tempo slow,medium,fast] [--mood m] [--genre g] | library get <slug>
-    \\  play <items>... [--mix] [--mix-chance 0.7] [--shuffle] [--repeat off|all|one]
-    \\  mix <a> <c> [--preview] [-o out.wav]
-    \\  export <items>... -o out.wav [--mix-chance 1.0] [--shuffle]
+    \\  play [folder|file|mixpla:all|mixpla:<slug>]... [--mix] [--mix-chance 0.7] [--shuffle] [--repeat off|all|one]
+    \\        without a source, choose one: My Cloud (Mixpla) or a folder on this computer
+    \\        keys: space pause, n/p next/previous, left/right seek, s shuffle, r repeat,
+    \\        m mixing, +/- mix chance, l mix log, esc or q quit
     \\  log [-f] | cache clear [pcm|cloud|mixes]
     \\  config show|path|set <key> <value>
     \\
@@ -73,6 +72,10 @@ pub fn main(init: std.process.Init) !u8 {
         return 2;
     }
     const cmd = parsed.rest[0];
+    if (std.mem.eql(u8, cmd, "help") or std.mem.eql(u8, cmd, "--help") or std.mem.eql(u8, cmd, "-h")) {
+        try out.writeAll(usage);
+        return 0;
+    }
     const rest = parsed.rest[1..];
     if (std.mem.eql(u8, cmd, "config")) return cmd_config.run(&ctx, rest);
     if (std.mem.eql(u8, cmd, "login")) return cmd_auth.login(&ctx, rest);
@@ -81,8 +84,6 @@ pub fn main(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, cmd, "library")) return cmd_library.run(&ctx, rest);
     if (std.mem.eql(u8, cmd, "log")) return cmd_misc.log(&ctx, rest);
     if (std.mem.eql(u8, cmd, "cache")) return cmd_misc.cache(&ctx, rest);
-    if (std.mem.eql(u8, cmd, "export")) return cmd_export.run(&ctx, rest);
-    if (std.mem.eql(u8, cmd, "mix")) return cmd_mix.run(&ctx, rest);
     if (std.mem.eql(u8, cmd, "play")) return cmd_play.run(&ctx, rest);
     try err.print("plastiq: unknown command '{s}'\n{s}", .{ cmd, usage });
     return 2;
@@ -96,6 +97,4 @@ test {
     _ = cmd_auth;
     _ = cmd_library;
     _ = cmd_misc;
-    _ = cmd_mix;
-    _ = cmd_export;
 }

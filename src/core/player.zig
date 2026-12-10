@@ -74,6 +74,13 @@ const TagInfo = struct {
     start: u64 = 0,
 };
 
+pub const MixStage = struct {
+    playing: bool,
+    until_frames: u64,
+    strategy: ?[]const u8,
+    to_title: []const u8,
+};
+
 pub const NextChange = struct {
     status: ?tm.Status,
     strategy: ?[]const u8,
@@ -113,6 +120,8 @@ pub const Player = struct {
     shown_key: ?struct { u64, bool } = null,
     last_drawn: ?*Item = null,
     playing_clip: bool = false,
+    audible: ?TagInfo = null,
+    audible_frame: u64 = 0,
     next_tag: u64 = 1,
     position: u64 = 0,
     playing: bool = false,
@@ -396,6 +405,20 @@ pub const Player = struct {
         self.dirty = true;
     }
 
+    pub fn mixStage(self: *Player) ?MixStage {
+        if (!self.mix_on) return null;
+        const ti = self.audible orelse return null;
+        const tr = ti.tr orelse return null;
+        const to = ti.to orelse return null;
+        if (ti.kind == .full) return null;
+        const m = self.mixer orelse return null;
+        const strategy = if (m.lookup(ti.item.id, to.id)) |t| t.strategy else null;
+        if (ti.kind == .clip) {
+            return .{ .playing = true, .until_frames = 0, .strategy = strategy, .to_title = to.title };
+        }
+        return .{ .playing = false, .until_frames = tr.a_start -| self.audible_frame, .strategy = strategy, .to_title = to.title };
+    }
+
     pub fn nextChange(self: *Player) ?NextChange {
         const m = self.mixer orelse return null;
         if (!self.mix_on) return null;
@@ -531,6 +554,8 @@ pub const Player = struct {
                 var item = ti.item;
                 var pos = a.frame;
                 self.playing_clip = ti.kind == .clip;
+                self.audible = ti;
+                self.audible_frame = a.frame;
                 if (ti.kind == .clip) {
                     const seg = planner.Segment{ .track_index = 0, .start = 0, .end = null, .clip = ti.tr, .to_index = 1 };
                     const tp = planner.trackPositionOf(seg, a.frame, null);

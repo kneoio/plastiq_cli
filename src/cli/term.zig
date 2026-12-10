@@ -9,6 +9,7 @@ pub const Key = union(enum) {
     up,
     down,
     quit,
+    escape,
 };
 
 const win = struct {
@@ -112,6 +113,7 @@ pub fn parseKey(bytes: []const u8) ?Key {
                 else => null,
             };
         }
+        if (bytes.len == 1) return .escape;
         return null;
     }
     return .{ .char = bytes[0] };
@@ -122,5 +124,5 @@ test "parse keys" {
     try std.testing.expectEqual(Key.left, parseKey("\x1b[D").?);
     try std.testing.expectEqual(Key.quit, parseKey("\x03").?);
     try std.testing.expectEqual(@as(u8, ' '), parseKey(" ").?.char);
-    try std.testing.expect(parseKey("\x1b") == null);
+    try std.testing.expectEqual(Key.escape, parseKey("\x1b").?);
 }
