@@ -279,11 +279,12 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
     const head = std.fmt.bufPrint(&hb, " {d}/{d} ", .{ st.index + 1, st.count }) catch "";
     var tb: [96]u8 = undefined;
     var ob: [96]u8 = undefined;
-    const opts = std.fmt.bufPrint(&ob, " | shuffle {s} repeat {s} mix {s}", .{
+    var opts = std.fmt.bufPrint(&ob, " | shuffle {s} repeat {s} mix {s}", .{
         if (st.shuffle) "on" else "off",
         @tagName(st.repeat),
         if (p.mix_on) "on" else "off",
     }) catch "";
+    if (l1.vis + cc(head) + 24 + cc(opts) + 8 > cols) opts = std.fmt.bufPrint(&ob, " | mix {s}", .{if (p.mix_on) "on" else "off"}) catch "";
     const flash_len = if (flash.len > 0) 3 + cc(flash) else 0;
     var show_next = true;
     var tail = std.fmt.bufPrint(&tb, " {s}/{s} vol {d}% | next: ", .{ pos, dur, volume }) catch "";
