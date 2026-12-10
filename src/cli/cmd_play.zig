@@ -121,8 +121,6 @@ fn strategyColor(buf: []u8, name: ?[]const u8) []const u8 {
     return "";
 }
 
-const meter_chars = [_][]const u8{ "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█" };
-
 pub const Meter = struct {
     levels: [6]u8 = @splat(0),
 
@@ -133,9 +131,9 @@ pub const Meter = struct {
     }
 
     pub fn write(self: *const Meter, w: *std.Io.Writer, active: bool) !void {
-        for (self.levels) |l| {
-            if (!active or l == 0) try w.writeAll("▁") else try w.writeAll(meter_chars[l - 1]);
-        }
+        const l: usize = if (active) @max(self.levels[5], self.levels[4]) else 0;
+        const filled = (l * 6 + 4) / 8;
+        for (0..6) |i| try w.writeAll(if (i < filled) "■" else "□");
     }
 };
 
