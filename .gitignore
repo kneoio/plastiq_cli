@@ -2,3 +2,8 @@
 zig-out/
 zig-pkg/
 .idea
+
+# downloaded archives and local Zig toolchain
+*.tar.gz
+*.tar.xz
+zig-x86_64-linux-*/
