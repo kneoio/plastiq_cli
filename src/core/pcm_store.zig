@@ -190,7 +190,7 @@ pub const Store = struct {
                 s.ready.store(frames, .release);
                 s.total.store(frames, .release);
                 s.done.store(true, .release);
-                f.setTimestampsNow(self.io) catch {};
+                if (@import("builtin").os.tag != .windows) f.setTimestampsNow(self.io) catch {};
                 try self.put(s);
                 return s;
             }

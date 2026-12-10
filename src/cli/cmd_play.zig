@@ -139,46 +139,161 @@ pub const Meter = struct {
     }
 };
 
-fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: *const Meter) !void {
+const Line = struct {
+    gpa: std.mem.Allocator,
+    buf: std.ArrayList(u8) = .empty,
+    vis: usize = 0,
+    max: usize,
+
+    fn deinit(self: *Line) void {
+        self.buf.deinit(self.gpa);
+    }
+
+    fn raw(self: *Line, s: []const u8) !void {
+        try self.buf.appendSlice(self.gpa, s);
+    }
+
+    fn room(self: *const Line) usize {
+        return self.max -| self.vis;
+    }
+
+    fn text(self: *Line, s: []const u8) !void {
+        var i: usize = 0;
+        while (i < s.len and self.vis < self.max) {
+            const n = std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
+            const end = @min(s.len, i + n);
+            try self.buf.appendSlice(self.gpa, s[i..end]);
+            self.vis += 1;
+            i = end;
+        }
+    }
+
+    fn print(self: *Line, comptime fmt: []const u8, args: anytype) !void {
+        var tmp: [512]u8 = undefined;
+        try self.text(std.fmt.bufPrint(&tmp, fmt, args) catch "");
+    }
+};
+
+fn blend(c: core.models.Rgba) [3]u8 {
+    const a: u32 = c.a;
+    return .{ @intCast(@as(u32, c.r) * a / 255), @intCast(@as(u32, c.g) * a / 255), @intCast(@as(u32, c.b) * a / 255) };
+}
+
+fn pill(line: *Line, name: []const u8, color: ?core.models.Rgba, font: ?core.models.Rgba) !void {
+    if (line.room() < name.len + 3) return;
+    var b: [96]u8 = undefined;
+    if (color) |c| {
+        const bg = blend(c);
+        const fg: [3]u8 = if (font) |f| .{ f.r, f.g, f.b } else if ((@as(u32, bg[0]) * 299 + @as(u32, bg[1]) * 587 + @as(u32, bg[2]) * 114) / 1000 < 128) .{ 255, 255, 255 } else .{ 0, 0, 0 };
+        try line.raw(std.fmt.bufPrint(&b, "\x1b[48;2;{d};{d};{d}m\x1b[38;2;{d};{d};{d}m", .{ bg[0], bg[1], bg[2], fg[0], fg[1], fg[2] }) catch "");
+    } else {
+        try line.raw("\x1b[48;2;45;45;45m\x1b[38;2;200;200;200m");
+    }
+    try line.text(" ");
+    try line.text(name);
+    try line.text(" ");
+    try line.raw("\x1b[0m ");
+    line.vis += 1;
+}
+
+fn lower(buf: []u8, s: []const u8) []const u8 {
+    const n = @min(buf.len, s.len);
+    return std.ascii.lowerString(buf[0..n], s[0..n]);
+}
+
+fn tagsLine(line: *Line, it: *core.player.Item, info: ?core.models.SongInfo) !void {
+    for (it.genres) |t| try pill(line, t.name, t.color, t.font_color);
+    for (it.labels) |t| try pill(line, t.name, t.color, t.font_color);
+    const i = info orelse return;
+    var lb: [96]u8 = undefined;
+    var tb: [96]u8 = undefined;
+    const bpm = std.fmt.bufPrint(&tb, "{d} bpm", .{@as(i64, @intFromFloat(@round(i.bpm)))}) catch "";
+    try pill(line, bpm, null, null);
+    var kb: [128]u8 = undefined;
+    const key = std.fmt.bufPrint(&kb, "{s} {s} · {s}", .{ i.key, i.scale, i.camelot }) catch "";
+    try pill(line, lower(&lb, key), null, null);
+    if (it.genres.len == 0) {
+        try pill(line, lower(&lb, i.genre), null, null);
+        if (!std.mem.eql(u8, i.style, i.genre)) try pill(line, lower(&lb, i.style), null, null);
+    }
+    if (i.mood) |m| try pill(line, lower(&lb, m), null, null);
+}
+
+fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: *const Meter, volume: u32) !void {
+    const gpa = ctx.gpa;
     const st = p.state();
     const cur = p.current() orelse return;
+    const cols_raw = core.c.pq_tty_cols();
+    const cols: usize = if (cols_raw > 20) @intCast(cols_raw - 1) else 100;
     var b1: [16]u8 = undefined;
     var b2: [16]u8 = undefined;
     const pos = clock(&b1, st.position);
     const dur = if (st.duration) |d| clock(&b2, d) else "--:--";
     const icon: []const u8 = if (st.finished) "■" else if (!st.playing) "⏸" else if (st.buffering) "…" else "▶";
     const next_title = if (p.nextItem()) |n| n.title else "none";
-    var ib: [96]u8 = undefined;
-    try ctx.out.print("\r\x1b[K{s} ", .{icon});
-    try meter.write(ctx.out, st.playing and !st.finished);
-    try ctx.out.print(" {d}/{d} {s}{s} {s}/{s} | next: {s} | shuffle {s} repeat {s} mix {s}", .{
+
+    var l1 = Line{ .gpa = gpa, .max = cols };
+    defer l1.deinit();
+    try l1.print("{s} ", .{icon});
+    var mw: std.Io.Writer.Allocating = .init(gpa);
+    defer mw.deinit();
+    try meter.write(&mw.writer, st.playing and !st.finished);
+    try l1.raw(mw.written());
+    l1.vis += 6;
+    try l1.print(" {d}/{d} {s} {s}/{s} vol {d}% | next: {s} | shuffle {s} repeat {s} mix {s}", .{
         st.index + 1,
         st.count,
         cur.title,
-        infoNote(&ib, p),
         pos,
         dur,
+        volume,
         next_title,
         if (st.shuffle) "on" else "off",
         @tagName(st.repeat),
         if (p.mix_on) "on" else "off",
     });
-    if (flash.len > 0) try ctx.out.print(" | {s}", .{flash});
-    try ctx.out.writeAll("\n\r\x1b[K");
+    if (flash.len > 0) try l1.print(" | {s}", .{flash});
+
+    var l2 = Line{ .gpa = gpa, .max = cols };
+    defer l2.deinit();
     if (p.mixStage()) |ms| {
         var cb: [32]u8 = undefined;
-        var tb: [32]u8 = undefined;
         if (ms.playing) {
-            try ctx.out.writeAll("MIXING");
+            try l2.text("MIXING");
         } else {
-            try ctx.out.print("MIX IN {d} S", .{(ms.until_frames + core.pcm.rate - 1) / core.pcm.rate});
+            try l2.print("MIX IN {d} S", .{(ms.until_frames + core.pcm.rate - 1) / core.pcm.rate});
         }
-        const col = strategyColor(&cb, ms.strategy);
-        if (ms.strategy) |sname| try ctx.out.print("  ·  {s}{s}{s}", .{ col, sname, if (col.len > 0) "\x1b[0m" else "" });
-        _ = &tb;
-        try ctx.out.print("  ·  {s}", .{ms.to_title});
+        if (ms.strategy) |sname| {
+            const col = strategyColor(&cb, ms.strategy);
+            try l2.text("  ·  ");
+            try l2.raw(col);
+            try l2.text(sname);
+            if (col.len > 0) try l2.raw("\x1b[0m");
+        }
+        try l2.text("  ·  ");
+        try l2.text(ms.to_title);
     }
-    try ctx.out.writeAll("\x1b[1A");
+
+    var l3 = Line{ .gpa = gpa, .max = cols };
+    defer l3.deinit();
+    const info = cur.info orelse (if (p.mixer) |m| m.infoOf(cur.id) else null);
+    try tagsLine(&l3, cur, info);
+
+    var l4 = Line{ .gpa = gpa, .max = cols };
+    defer l4.deinit();
+    try l4.raw("\x1b[2m");
+    try l4.text("space pause · n/p skip · ←/→ seek · ↑/↓ volume · s shuffle · r repeat · m mix · l log · q quit");
+    try l4.raw("\x1b[0m");
+
+    try ctx.out.writeAll("\r\x1b[K");
+    try ctx.out.writeAll(l1.buf.items);
+    try ctx.out.writeAll("\n\r\x1b[K");
+    try ctx.out.writeAll(l2.buf.items);
+    try ctx.out.writeAll("\n\r\x1b[K");
+    try ctx.out.writeAll(l3.buf.items);
+    try ctx.out.writeAll("\n\r\x1b[K");
+    try ctx.out.writeAll(l4.buf.items);
+    try ctx.out.writeAll("\x1b[3A");
     try ctx.out.flush();
 }
 
@@ -426,16 +541,24 @@ pub fn buildItems(ctx: *main.Ctx, opts: Options, out: *std.ArrayList(*core.playe
             const f = opts.filter.view();
             for (listing.?.songs) |s| {
                 if (!f.matches(s.info)) continue;
-                try out.append(gpa, try core.player.Player.makeCloudItem(gpa, store, s.slug, s.title, s.artist));
+                const it = try core.player.Player.makeCloudItem(gpa, store, s.slug, s.title, s.artist);
+                errdefer core.player.Player.destroyItem(gpa, it);
+                try core.player.setMeta(gpa, it, s.genres, s.labels, s.info);
+                try out.append(gpa, it);
             }
         } else {
             var title: []const u8 = what;
             var artist: []const u8 = "";
+            var found: ?core.models.CloudSong = null;
             for (listing.?.songs) |s| if (std.mem.eql(u8, s.slug, what)) {
                 title = s.title;
                 artist = s.artist;
+                found = s;
             };
-            try out.append(gpa, try core.player.Player.makeCloudItem(gpa, store, what, title, artist));
+            const it = try core.player.Player.makeCloudItem(gpa, store, what, title, artist);
+            errdefer core.player.Player.destroyItem(gpa, it);
+            if (found) |f| try core.player.setMeta(gpa, it, f.genres, f.labels, f.info);
+            try out.append(gpa, it);
         }
     }
     return 0;
@@ -543,7 +666,7 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
     var idle_after_finish: usize = 0;
     var meter = Meter{};
     var meter_ticks: usize = 0;
-    try ctx.out.writeAll("\n");
+    try ctx.out.writeAll("\n\n\n");
     while (!quit) {
         try player.tick();
         events.clearRetainingCapacity();
@@ -554,7 +677,7 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
         };
         meter_ticks += 1;
         if (meter_ticks % 2 == 0) meter.push(engine.peak.swap(0, .monotonic));
-        try drawStatus(ctx, &player, flash, &meter);
+        try drawStatus(ctx, &player, flash, &meter, engine.volume());
         if (player.state().finished) {
             idle_after_finish += 1;
             if (idle_after_finish > 2) break;
@@ -565,6 +688,8 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
                 switch (k) {
                     .quit, .escape => quit = true,
                     .right => try player.seekBy(true),
+                    .up => engine.setVolume(@min(100, engine.volume() + 5)),
+                    .down => engine.setVolume(engine.volume() -| 5),
                     .left => try player.seekBy(false),
                     .char => |ch| switch (ch) {
                         ' ' => player.togglePause(),
@@ -600,13 +725,13 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
                                 for (lines) |l| gpa.free(l);
                                 gpa.free(lines);
                             }
-                            try ctx.out.writeAll("\r\x1b[K\n");
+                            try ctx.out.writeAll("\n\n\n\n");
                             for (lines) |l| try ctx.out.print("\r\x1b[K{s}\n", .{l});
+                            try ctx.out.writeAll("\n\n\n");
                         },
                         'q' => quit = true,
                         else => {},
                     },
-                    else => {},
                 }
             }
         } else {
@@ -614,7 +739,7 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
         }
     }
     player.stop();
-    try ctx.out.writeAll("\n\n");
+    try ctx.out.writeAll("\n\n\n\n");
     if (stack) |st| if (st.busy()) {
         try ctx.out.flush();
         if (tty) |*t| t.leave();

@@ -49,7 +49,37 @@ pub const Item = struct {
     reported: bool = false,
     cloud: ?CloudRef = null,
     info: ?models.SongInfo = null,
+    genres: []const models.CloudTag = &.{},
+    labels: []const models.CloudTag = &.{},
+    meta: ?*std.heap.ArenaAllocator = null,
 };
+
+fn freeMeta(gpa: Allocator, it: *Item) void {
+    if (it.meta) |m| {
+        m.deinit();
+        gpa.destroy(m);
+    }
+}
+
+pub fn setMeta(gpa: Allocator, it: *Item, genres: []const models.CloudTag, labels: []const models.CloudTag, info: ?models.SongInfo) !void {
+    freeMeta(gpa, it);
+    it.meta = null;
+    const m = try gpa.create(std.heap.ArenaAllocator);
+    m.* = std.heap.ArenaAllocator.init(gpa);
+    errdefer {
+        m.deinit();
+        gpa.destroy(m);
+    }
+    const a = m.allocator();
+    const g = try a.alloc(models.CloudTag, genres.len);
+    for (genres, g) |src, *dst| dst.* = .{ .name = try a.dupe(u8, src.name), .color = src.color, .font_color = src.font_color };
+    const l = try a.alloc(models.CloudTag, labels.len);
+    for (labels, l) |src, *dst| dst.* = .{ .name = try a.dupe(u8, src.name), .color = src.color, .font_color = src.font_color };
+    it.genres = g;
+    it.labels = l;
+    it.info = if (info) |i| try @import("mix_transition.zig").dupeInfoInto(a, i) else null;
+    it.meta = m;
+}
 
 fn cloudFetch(ctx: ?*anyopaque) anyerror!void {
     const item: *Item = @ptrCast(@alignCast(ctx.?));
@@ -161,6 +191,7 @@ pub const Player = struct {
         gpa.free(it.title);
         gpa.free(it.artist);
         if (it.cloud) |c| gpa.free(c.slug);
+        freeMeta(gpa, it);
         gpa.destroy(it);
     }
 
@@ -174,6 +205,7 @@ pub const Player = struct {
         self.gpa.free(it.title);
         self.gpa.free(it.artist);
         if (it.cloud) |c| self.gpa.free(c.slug);
+        freeMeta(self.gpa, it);
         self.gpa.destroy(it);
     }
 

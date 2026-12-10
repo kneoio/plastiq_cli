@@ -57,6 +57,7 @@ pub const Engine = struct {
     quit: std.atomic.Value(bool) = .init(false),
     staging: []i16,
     peak: std.atomic.Value(u32) = .init(0),
+    volume_pct: std.atomic.Value(u32) = .init(100),
 
     pub fn init(gpa: Allocator, io: Io) !*Engine {
         const cap: u64 = pcm.rate;
@@ -125,6 +126,10 @@ pub const Engine = struct {
                 out[i * 2 + 1] = self.ring[p * 2 + 1];
             }
             self.r += n;
+            const vol = self.volume_pct.load(.monotonic);
+            if (vol < 100) {
+                for (out[0 .. n * 2]) |*v| v.* = @intCast(@divTrunc(@as(i32, v.*) * @as(i32, @intCast(vol)), 100));
+            }
             var pk: u32 = 0;
             for (out[0 .. n * 2]) |v| pk = @max(pk, @abs(@as(i32, v)));
             _ = self.peak.fetchMax(pk, .monotonic);
@@ -187,6 +192,14 @@ pub const Engine = struct {
         self.pending.clearRetainingCapacity();
         try self.pending.appendSlice(self.gpa, specs);
         return true;
+    }
+
+    pub fn setVolume(self: *Engine, pct: u32) void {
+        self.volume_pct.store(@min(pct, 100), .monotonic);
+    }
+
+    pub fn volume(self: *Engine) u32 {
+        return self.volume_pct.load(.monotonic);
     }
 
     pub fn setPlaying(self: *Engine, play: bool) void {

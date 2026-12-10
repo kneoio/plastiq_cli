@@ -22,6 +22,7 @@ int pq_enc_write(pq_enc *e, const int16_t *pcm, uint32_t frames);
 int pq_enc_close(pq_enc *e);
 int64_t pq_probe_frames(const char *path);
 int pq_local_hms(int64_t unix_s, int *h, int *m, int *s);
+int pq_tty_cols(void);
 void *pq_tty_raw(void);
 void pq_tty_restore(void *saved);
 #endif

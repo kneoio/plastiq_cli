@@ -202,6 +202,7 @@ int pq_local_hms(int64_t unix_s, int *h, int *m, int *s) {
 
 #ifndef _WIN32
 #include <termios.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
 void *pq_tty_raw(void) {
@@ -222,12 +223,19 @@ void *pq_tty_raw(void) {
     return saved;
 }
 
+int pq_tty_cols(void) {
+    struct winsize ws;
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) != 0 || ws.ws_col == 0) return 0;
+    return ws.ws_col;
+}
+
 void pq_tty_restore(void *saved) {
     if (!saved) return;
     tcsetattr(STDIN_FILENO, TCSAFLUSH, (struct termios *)saved);
     free(saved);
 }
 #else
+int pq_tty_cols(void) { return 0; }
 void *pq_tty_raw(void) { return NULL; }
 void pq_tty_restore(void *saved) { (void)saved; }
 #endif

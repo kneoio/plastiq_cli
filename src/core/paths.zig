@@ -72,6 +72,7 @@ fn windows(gpa: Allocator, env: *const Environ.Map) !Dirs {
 }
 
 test "linux dirs honour XDG" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const gpa = std.testing.allocator;
     var env = Environ.Map.init(gpa);
     defer env.deinit();
@@ -85,6 +86,7 @@ test "linux dirs honour XDG" {
 }
 
 test "macos dirs" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const gpa = std.testing.allocator;
     var env = Environ.Map.init(gpa);
     defer env.deinit();

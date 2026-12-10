@@ -28,7 +28,7 @@ const usage =
     \\  plastiq library       list your Mixpla songs
     \\  plastiq log | cache clear | config
     \\
-    \\while playing: space pause, n next, p previous, q quit
+    \\while playing: space pause, n/p skip, up/down volume, q quit
     \\more: plastiq help play
     \\
 ;
@@ -42,7 +42,7 @@ const play_usage =
     \\  --repeat off|all|one
     \\  --tempo slow,medium,fast  --mood m  --genre g   filter Mixpla songs
     \\
-    \\keys: space pause, n/p next/previous, left/right seek, s shuffle, r repeat,
+    \\keys: space pause, n/p skip, left/right seek, up/down volume, s shuffle, r repeat,
     \\      m mixing, +/- mix chance, l mix log, esc or q quit
     \\
 ;
