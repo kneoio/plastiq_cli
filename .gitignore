@@ -7,3 +7,4 @@ zig-pkg/
 *.tar.gz
 *.tar.xz
 zig-x86_64-linux-*/
+dist/
