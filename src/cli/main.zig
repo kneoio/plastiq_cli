@@ -91,7 +91,11 @@ pub fn main(init: std.process.Init) !u8 {
     }
     const rest = parsed.rest[1..];
     if (std.mem.eql(u8, cmd, "config")) return cmd_config.run(&ctx, rest);
-    if (std.mem.eql(u8, cmd, "login")) return cmd_auth.login(&ctx, rest);
+    if (std.mem.eql(u8, cmd, "login")) {
+        const rc = try cmd_auth.login(&ctx, rest);
+        if (rc != 0) return rc;
+        return cmd_play.run(&ctx, &.{});
+    }
     if (std.mem.eql(u8, cmd, "logout")) return cmd_auth.logout(&ctx);
     if (std.mem.eql(u8, cmd, "whoami")) return cmd_auth.whoami(&ctx);
     if (std.mem.eql(u8, cmd, "library")) return cmd_library.run(&ctx, rest);
