@@ -3,6 +3,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const c = @import("c.zig");
 const pcm = @import("pcm.zig");
+const eq_mod = @import("eq.zig");
 const PcmSource = @import("pcm_store.zig").PcmSource;
 
 pub const Spec = struct {
@@ -59,6 +60,7 @@ pub const Engine = struct {
     peak_l: std.atomic.Value(u32) = .init(0),
     peak_r: std.atomic.Value(u32) = .init(0),
     volume_pct: std.atomic.Value(u32) = .init(100),
+    eq: eq_mod.Eq = .{},
 
     pub fn init(gpa: Allocator, io: Io) !*Engine {
         const cap: u64 = pcm.rate;
@@ -127,6 +129,7 @@ pub const Engine = struct {
                 out[i * 2 + 1] = self.ring[p * 2 + 1];
             }
             self.r += n;
+            self.eq.process(out[0 .. n * 2]);
             const vol = self.volume_pct.load(.monotonic);
             if (vol < 100) {
                 for (out[0 .. n * 2]) |*v| v.* = @intCast(@divTrunc(@as(i32, v.*) * @as(i32, @intCast(vol)), 100));

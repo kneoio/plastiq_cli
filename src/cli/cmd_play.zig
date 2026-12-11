@@ -262,6 +262,112 @@ fn cc(s: []const u8) usize {
     return std.unicode.utf8CountCodepoints(s) catch s.len;
 }
 
+const eq_labels = [core.eq.bands][]const u8{ "31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k" };
+const eq_names = [core.eq.bands][]const u8{ "31 Hz", "62 Hz", "125 Hz", "250 Hz", "500 Hz", "1k Hz", "2k Hz", "4k Hz", "8k Hz", "16k Hz" };
+const eq_cell = 6;
+
+fn eqDb(buf: []u8, db: i32) []const u8 {
+    if (db == 0) return "0";
+    return std.fmt.bufPrint(buf, "{s}{d}", .{ if (db < 0) "\u{2212}" else "+", @abs(db) }) catch "";
+}
+
+fn eqPad(l: *Line, s: []const u8, width: usize) !void {
+    const n = cc(s);
+    const left = (width -| n) / 2;
+    for (0..left) |_| try l.text(" ");
+    try l.text(s);
+    for (0..width -| n -| left) |_| try l.text(" ");
+}
+
+fn eqBars(n: usize) []const u8 {
+    return switch (n) {
+        0 => "\u{2800}\u{2800}",
+        1 => "\u{28C0}\u{28C0}",
+        2 => "\u{28E4}\u{28E4}",
+        3 => "\u{28F6}\u{28F6}",
+        else => "\u{28FF}\u{28FF}",
+    };
+}
+
+fn drawEq(ctx: *main.Ctx, engine: *core.engine.Engine, sel: usize) !void {
+    const gpa = ctx.gpa;
+    const cols_raw = core.c.pq_tty_cols();
+    const cols: usize = if (cols_raw > 20) @intCast(cols_raw - 1) else 100;
+    const gray = "\x1b[38;5;245m";
+    const dim = "\x1b[38;5;240m";
+    var lines: [11]Line = undefined;
+    for (&lines) |*l| l.* = Line{ .gpa = gpa, .max = cols };
+    defer for (&lines) |*l| l.deinit();
+    var db: [core.eq.bands]i32 = undefined;
+    for (0..core.eq.bands) |i| db[i] = engine.eq.get(i);
+
+    var nb: [16]u8 = undefined;
+    try lines[0].raw(dim);
+    try lines[0].text("Equalizer  ");
+    try lines[0].raw(amber());
+    try lines[0].print("{s}  {s} dB", .{ eq_names[sel], eqDb(&nb, db[sel]) });
+    try lines[0].raw("\x1b[0m");
+
+    for (0..3) |r| {
+        const rb: usize = 5 - r;
+        const l = &lines[1 + r];
+        for (0..core.eq.bands) |i| {
+            const h: usize = @intCast(db[i] + core.eq.max_db);
+            const n = @min(4, h -| rb * 4);
+            try l.raw(if (i == sel) amber() else gray);
+            try l.text("  ");
+            try l.text(eqBars(n));
+            try l.text("  ");
+        }
+        try l.raw("\x1b[0m");
+    }
+    {
+        const l = &lines[4];
+        for (0..core.eq.bands) |i| {
+            if (db[i] > 0) {
+                try l.raw(if (i == sel) amber() else gray);
+                try l.text("  \u{28FF}\u{28FF}  ");
+            } else {
+                try l.raw(dim);
+                try l.text("\u{28E4}\u{28E4}\u{28E4}\u{28E4}\u{28E4}\u{28E4}");
+            }
+        }
+        try l.raw("\x1b[0m");
+    }
+    for (0..3) |r| {
+        const rb: usize = 2 - r;
+        const l = &lines[5 + r];
+        for (0..core.eq.bands) |i| {
+            const h: usize = @intCast(db[i] + core.eq.max_db);
+            const n = @min(4, h -| rb * 4);
+            try l.raw(if (i == sel) amber() else gray);
+            try l.text("  ");
+            try l.text(eqBars(n));
+            try l.text("  ");
+        }
+        try l.raw("\x1b[0m");
+    }
+    for (0..core.eq.bands) |i| {
+        try lines[8].raw(if (i == sel) amber() else gray);
+        try eqPad(&lines[8], eq_labels[i], eq_cell);
+        var vb: [16]u8 = undefined;
+        try lines[9].raw(if (i == sel) amber() else dim);
+        try eqPad(&lines[9], eqDb(&vb, db[i]), eq_cell);
+    }
+    try lines[8].raw("\x1b[0m");
+    try lines[9].raw("\x1b[0m");
+    try lines[10].raw("\x1b[2m");
+    try lines[10].text("\u{2190}/\u{2192} band \u{00B7} \u{2191}/\u{2193} level \u{00B7} 0 reset \u{00B7} e/esc done");
+    try lines[10].raw("\x1b[0m");
+
+    for (&lines, 0..) |*l, i| {
+        try ctx.out.writeAll(if (i == 0) "\r\x1b[K" else "\n\r\x1b[K");
+        try ctx.out.writeAll(l.buf.items);
+    }
+    try ctx.out.writeAll("\x1b[10A");
+    try ctx.out.flush();
+}
+
 fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: *const Meter, volume: u32, frame: usize) !void {
     const gpa = ctx.gpa;
     const st = p.state();
@@ -368,7 +474,7 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
     var l4 = Line{ .gpa = gpa, .max = cols };
     defer l4.deinit();
     try l4.raw("\x1b[2m");
-    try l4.text("space pause · n/p skip · ←/→ seek · ↑/↓ volume · s shuffle · r repeat · m mix · l log · q quit");
+    try l4.text("space pause · n/p skip · ←/→ seek · ↑/↓ volume · s shuffle · r repeat · m mix · e eq · l log · q quit");
     try l4.raw("\x1b[0m");
 
     try ctx.out.writeAll("\r\x1b[K");
@@ -695,6 +801,9 @@ fn saveState(saved: *saved_state.Saved, p: *core.player.Player, engine: *core.en
     saved.setBool("playback", "mix", p.mix_on) catch return;
     if (p.chance) |c| saved.setFloat("playback", "mix_chance", c.value) catch return;
     saved.setNum("audio", "volume", engine.volume()) catch return;
+    var gains: [core.eq.bands]i32 = undefined;
+    for (0..core.eq.bands) |i| gains[i] = engine.eq.get(i);
+    saved.setInts("audio", "equalizer", &gains) catch return;
     saved.save() catch {};
 }
 
@@ -757,6 +866,7 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
         return 1;
     };
     try engine.startThread();
+    for (0..core.eq.bands) |i| if (saved.getInt("audio", "equalizer", i)) |g| engine.eq.set(i, g);
     if (saved.getNum("audio", "volume")) |v| engine.setVolume(@intFromFloat(@max(0, @min(100, v))));
 
     var player = core.player.Player.init(gpa, ctx.io, store, engine);
@@ -819,6 +929,8 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
     var idle_after_finish: usize = 0;
     var meter = Meter{};
     var meter_ticks: usize = 0;
+    var eq_open = false;
+    var eq_band: usize = 0;
     while (!quit) {
         try player.tick();
         events.clearRetainingCapacity();
@@ -830,7 +942,11 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
         meter_ticks += 1;
         if (meter_ticks % 100 == 0) saveState(&saved, &player, engine, source_key);
         meter.push(engine.peak_l.swap(0, .monotonic), engine.peak_r.swap(0, .monotonic));
-        try drawStatus(ctx, &player, flash, &meter, engine.volume(), meter_ticks);
+        if (eq_open) {
+            try drawEq(ctx, engine, eq_band);
+        } else {
+            try drawStatus(ctx, &player, flash, &meter, engine.volume(), meter_ticks);
+        }
         if (player.state().finished) {
             idle_after_finish += 1;
             if (idle_after_finish > 2) break;
@@ -839,7 +955,25 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
             if (t.readKey(50)) |k| {
                 defer saveState(&saved, &player, engine, source_key);
                 flash = "";
-                switch (k) {
+                if (eq_open) switch (k) {
+                    .quit => quit = true,
+                    .escape => {
+                        eq_open = false;
+                        try ctx.out.writeAll("\r\x1b[J");
+                    },
+                    .left => eq_band = (eq_band + core.eq.bands - 1) % core.eq.bands,
+                    .right => eq_band = (eq_band + 1) % core.eq.bands,
+                    .up => engine.eq.set(eq_band, engine.eq.get(eq_band) + 1),
+                    .down => engine.eq.set(eq_band, engine.eq.get(eq_band) - 1),
+                    .char => |ch| switch (ch) {
+                        'e' => {
+                            eq_open = false;
+                            try ctx.out.writeAll("\r\x1b[J");
+                        },
+                        '0' => for (0..core.eq.bands) |i| engine.eq.set(i, 0),
+                        else => {},
+                    },
+                } else switch (k) {
                     .quit, .escape => quit = true,
                     .right => try player.seekBy(true),
                     .up => engine.setVolume(@min(100, engine.volume() + 5)),
@@ -883,6 +1017,10 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
                             for (lines) |l| try ctx.out.print("\r\x1b[K{s}\n", .{l});
                             try ctx.out.writeAll("\n\n\n");
                         },
+                        'e' => {
+                            eq_open = true;
+                            try ctx.out.writeAll("\r\x1b[J");
+                        },
                         'q' => quit = true,
                         else => {},
                     },
@@ -893,6 +1031,7 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
         }
     }
     saveState(&saved, &player, engine, source_key);
+    if (eq_open) try ctx.out.writeAll("\r\x1b[J");
     player.stop();
     try ctx.out.writeAll("\n\n\n\n");
     if (stack) |st| if (st.busy()) {

@@ -84,6 +84,22 @@ pub const Saved = struct {
         try self.put(sec, key, .{ .string = try self.arena.allocator().dupe(u8, v) });
     }
 
+    pub fn setInts(self: *Saved, sec: []const u8, key: []const u8, vals: []const i32) !void {
+        const a = self.arena.allocator();
+        var arr = try std.json.Array.initCapacity(a, vals.len);
+        for (vals) |v| arr.appendAssumeCapacity(.{ .integer = v });
+        try self.put(sec, key, .{ .array = arr });
+    }
+
+    pub fn getInt(self: *const Saved, sec: []const u8, key: []const u8, idx: usize) ?i32 {
+        const v = self.peek(sec, key) orelse return null;
+        if (v != .array or idx >= v.array.items.len) return null;
+        return switch (v.array.items[idx]) {
+            .integer => |i| @intCast(std.math.clamp(i, -1000, 1000)),
+            else => null,
+        };
+    }
+
     pub fn save(self: *Saved) !void {
         try self.root.put(self.arena.allocator(), "version", .{ .integer = 1 });
         const dir = std.fs.path.dirname(self.path) orelse ".";

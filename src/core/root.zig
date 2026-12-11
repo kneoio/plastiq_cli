@@ -4,6 +4,7 @@ pub const c = @import("c.zig");
 pub const pcm = @import("pcm.zig");
 pub const track = @import("track.zig");
 pub const pcm_store = @import("pcm_store.zig");
+pub const eq = @import("eq.zig");
 pub const engine = @import("engine.zig");
 pub const planner = @import("planner.zig");
 pub const player = @import("player.zig");
@@ -27,6 +28,7 @@ pub const session = @import("session.zig");
 pub const test_server = @import("test_server.zig");
 
 test {
+    _ = eq;
     _ = paths;
     _ = config;
     _ = pcm;
