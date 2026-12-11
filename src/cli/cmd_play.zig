@@ -349,8 +349,14 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
         try l2.text("  ·  ");
         try l2.text(ms.to_title);
     } else {
-        try l2.raw("\x1b[38;5;240m");
-        try l2.text("⠉ mix");
+        const ready = if (p.nextChange()) |nc| (nc.status orelse .pending) == .ready else false;
+        if (ready) {
+            try l2.raw(amber());
+            try l2.text("⣿ mix");
+        } else {
+            try l2.raw("\x1b[38;5;240m");
+            try l2.text("⠉ mix");
+        }
         try l2.raw("\x1b[0m");
     }
 
