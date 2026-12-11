@@ -123,36 +123,31 @@ fn strategyColor(buf: []u8, name: ?[]const u8) []const u8 {
 
 pub const Meter = struct {
     pub const width = 8;
-    left: [width]u8 = @splat(0),
-    right: [width]u8 = @splat(0),
+    const steps = width * 2;
+    left: u8 = 0,
+    right: u8 = 0,
 
     fn level(peak: u32) u8 {
         const f = @sqrt(@as(f32, @floatFromInt(peak)) / 32768.0);
-        return @intFromFloat(@min(4.0, @round(f * 4.0)));
+        return @intFromFloat(@min(steps, @round(f * steps)));
     }
 
     pub fn push(self: *Meter, peak_l: u32, peak_r: u32) void {
-        std.mem.copyForwards(u8, self.left[0 .. width - 1], self.left[1..width]);
-        std.mem.copyForwards(u8, self.right[0 .. width - 1], self.right[1..width]);
-        self.left[width - 1] = level(peak_l);
-        self.right[width - 1] = level(peak_r);
-    }
-
-    fn column(h: u8, bits: [4]u8) u8 {
-        var m: u8 = 0;
-        const n = @max(h, 1);
-        var i: usize = 0;
-        while (i < n) : (i += 1) m |= bits[3 - i];
-        return m;
+        self.left = @max(level(peak_l), self.left -| 2);
+        self.right = @max(level(peak_r), self.right -| 2);
     }
 
     pub fn write(self: *const Meter, w: *std.Io.Writer, active: bool) !void {
+        const l: usize = if (active) @max(self.left, 1) else 0;
+        const r: usize = if (active) @max(self.right, 1) else 0;
         for (0..width) |i| {
-            const l: u8 = if (active) self.left[i] else 0;
-            const r: u8 = if (active) self.right[i] else 0;
-            const cp: u21 = 0x2800 + @as(u21, column(l, .{ 0x01, 0x02, 0x04, 0x40 })) + @as(u21, column(r, .{ 0x08, 0x10, 0x20, 0x80 }));
+            var m: u8 = 0;
+            if (l > i * 2) m |= 0x01 | 0x02;
+            if (l > i * 2 + 1) m |= 0x08 | 0x10;
+            if (r > i * 2) m |= 0x04 | 0x40;
+            if (r > i * 2 + 1) m |= 0x20 | 0x80;
             var buf: [4]u8 = undefined;
-            const n = std.unicode.utf8Encode(cp, &buf) catch 0;
+            const n = std.unicode.utf8Encode(0x2800 + @as(u21, m), &buf) catch 0;
             try w.writeAll(buf[0..n]);
         }
     }
