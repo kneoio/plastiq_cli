@@ -122,6 +122,10 @@ fn strategyColor(buf: []u8, name: ?[]const u8) []const u8 {
     return "";
 }
 
+fn amber() []const u8 {
+    return if (truecolor()) "\x1b[38;2;255;176;0m" else "\x1b[38;5;214m";
+}
+
 fn truecolor() bool {
     const v = std.c.getenv("COLORTERM") orelse return false;
     const t = std.mem.span(v);
@@ -149,7 +153,7 @@ pub const Meter = struct {
         const r: usize = if (active) @max(self.right, 1) else 0;
         try w.writeAll("\x1b[38;5;245m");
         for (0..width) |i| {
-            if (i == width - 2) try w.writeAll(if (truecolor()) "\x1b[38;2;255;176;0m" else "\x1b[38;5;214m");
+            if (i == width - 2) try w.writeAll(amber());
             var m: u8 = 0;
             if (l > i * 2) m |= 0x01;
             if (l > i * 2 + 1) m |= 0x08;
@@ -319,14 +323,21 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
     if (p.mixStage()) |ms| {
         var cb: [32]u8 = undefined;
         if (ms.playing) {
+            try l2.raw(amber());
             try l2.text("MIXING ");
             const total = @max(ms.total_frames, 1);
-            const done: usize = @intCast((ms.elapsed_frames * 6 + total / 2) / total);
-            for (0..6) |i| try l2.text(if (i < done) "■" else "□");
+            const done: usize = @intCast((ms.elapsed_frames * 8 + total / 2) / total);
+            for (0..8) |i| {
+                if (i == done) try l2.raw("\x1b[38;5;240m");
+                try l2.text("⣉");
+            }
+            try l2.raw("\x1b[0m");
             const left = (total -| ms.elapsed_frames + core.pcm.rate - 1) / core.pcm.rate;
             try l2.print(" {d} S", .{left});
         } else {
+            try l2.raw(amber());
             try l2.print("MIX IN {d} S", .{(ms.until_frames + core.pcm.rate - 1) / core.pcm.rate});
+            try l2.raw("\x1b[0m");
         }
         if (ms.strategy) |sname| {
             const col = strategyColor(&cb, ms.strategy);
@@ -338,8 +349,8 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
         try l2.text("  ·  ");
         try l2.text(ms.to_title);
     } else {
-        try l2.raw("\x1b[2m");
-        try l2.text("□ mix");
+        try l2.raw("\x1b[38;5;240m");
+        try l2.text("⠉ mix");
         try l2.raw("\x1b[0m");
     }
 
