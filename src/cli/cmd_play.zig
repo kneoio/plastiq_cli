@@ -971,6 +971,7 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
                             try ctx.out.writeAll("\r\x1b[J");
                         },
                         '0' => for (0..core.eq.bands) |i| engine.eq.set(i, 0),
+                        'q' => quit = true,
                         else => {},
                     },
                 } else switch (k) {
