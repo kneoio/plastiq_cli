@@ -121,6 +121,12 @@ fn strategyColor(buf: []u8, name: ?[]const u8) []const u8 {
     return "";
 }
 
+fn truecolor() bool {
+    const v = std.c.getenv("COLORTERM") orelse return false;
+    const t = std.mem.span(v);
+    return std.mem.eql(u8, t, "truecolor") or std.mem.eql(u8, t, "24bit");
+}
+
 pub const Meter = struct {
     pub const width = 8;
     const steps = width * 2;
@@ -142,7 +148,7 @@ pub const Meter = struct {
         const r: usize = if (active) @max(self.right, 1) else 0;
         try w.writeAll("\x1b[38;5;245m");
         for (0..width) |i| {
-            if (i == width - 2) try w.writeAll("\x1b[38;5;208m");
+            if (i == width - 2) try w.writeAll(if (truecolor()) "\x1b[38;2;255;176;0m" else "\x1b[38;5;214m");
             var m: u8 = 0;
             if (l > i * 2) m |= 0x01 | 0x02;
             if (l > i * 2 + 1) m |= 0x08 | 0x10;
