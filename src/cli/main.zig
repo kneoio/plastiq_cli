@@ -39,6 +39,7 @@ const play_usage =
     \\  --no-mix              play without mixing (mixing is on when signed in)
     \\  --mix-chance 0.7      how often songs are mixed
     \\  --shuffle             shuffle the songs
+    \\  --autoplay            start playing at once (default: start paused, space plays)
     \\  --repeat off|all|one
     \\  --tempo slow,medium,fast  --mood m  --genre g   filter Mixpla songs
     \\

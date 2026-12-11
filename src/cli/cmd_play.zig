@@ -12,6 +12,7 @@ const audio_exts = [_][]const u8{ ".wav", ".mp3", ".flac", ".ogg", ".oga", ".opu
 pub const Options = struct {
     mix: bool = false,
     no_mix: bool = false,
+    autoplay: bool = false,
     mix_chance: ?f64 = null,
     shuffle: bool = false,
     repeat: core.player.Repeat = .off,
@@ -30,6 +31,8 @@ pub fn parseOptions(gpa: std.mem.Allocator, args: []const []const u8) !Options {
         if (try o.filter.take(gpa, args, &i)) continue;
         if (std.mem.eql(u8, a, "--mix")) {
             o.mix = true;
+        } else if (std.mem.eql(u8, a, "--autoplay")) {
+            o.autoplay = true;
         } else if (std.mem.eql(u8, a, "--no-mix")) {
             o.no_mix = true;
         } else if (std.mem.eql(u8, a, "-o")) {
@@ -915,8 +918,8 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
             if (saved.getNum("playback", "position_sec")) |ps| resume_pos = @as(u64, @intFromFloat(@max(0, ps))) * core.pcm.rate;
         };
     };
-    try player.setQueue(item_list.items, resume_idx, true);
-    if (resume_pos > 0) try player.startAt(player.index, resume_pos, true);
+    try player.setQueue(item_list.items, resume_idx, opts.autoplay);
+    if (resume_pos > 0) try player.startAt(player.index, resume_pos, opts.autoplay);
 
     var tty = term_mod.Term.enter() catch null;
     defer if (tty) |*t| t.leave();
