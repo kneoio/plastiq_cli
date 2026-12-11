@@ -140,7 +140,9 @@ pub const Meter = struct {
     pub fn write(self: *const Meter, w: *std.Io.Writer, active: bool) !void {
         const l: usize = if (active) @max(self.left, 1) else 0;
         const r: usize = if (active) @max(self.right, 1) else 0;
+        try w.writeAll("\x1b[38;5;245m");
         for (0..width) |i| {
+            if (i == width - 2) try w.writeAll("\x1b[38;5;208m");
             var m: u8 = 0;
             if (l > i * 2) m |= 0x01 | 0x02;
             if (l > i * 2 + 1) m |= 0x08 | 0x10;
@@ -150,6 +152,7 @@ pub const Meter = struct {
             const n = std.unicode.utf8Encode(0x2800 + @as(u21, m), &buf) catch 0;
             try w.writeAll(buf[0..n]);
         }
+        try w.writeAll("\x1b[0m");
     }
 };
 
