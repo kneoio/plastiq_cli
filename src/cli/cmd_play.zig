@@ -1,6 +1,7 @@
 const std = @import("std");
 const core = @import("plastiq_core");
 const main = @import("main.zig");
+const saved_state = @import("saved_state.zig");
 const term_mod = @import("term.zig");
 const services = @import("services.zig");
 const cmd_library = @import("cmd_library.zig");
@@ -150,10 +151,10 @@ pub const Meter = struct {
         for (0..width) |i| {
             if (i == width - 2) try w.writeAll(if (truecolor()) "\x1b[38;2;255;176;0m" else "\x1b[38;5;214m");
             var m: u8 = 0;
-            if (l > i * 2) m |= 0x01 | 0x02;
-            if (l > i * 2 + 1) m |= 0x08 | 0x10;
-            if (r > i * 2) m |= 0x04 | 0x40;
-            if (r > i * 2 + 1) m |= 0x20 | 0x80;
+            if (l > i * 2) m |= 0x01;
+            if (l > i * 2 + 1) m |= 0x08;
+            if (r > i * 2) m |= 0x40;
+            if (r > i * 2 + 1) m |= 0x80;
             var buf: [4]u8 = undefined;
             const n = std.unicode.utf8Encode(0x2800 + @as(u21, m), &buf) catch 0;
             try w.writeAll(buf[0..n]);
@@ -665,6 +666,21 @@ pub fn buildItems(ctx: *main.Ctx, opts: Options, out: *std.ArrayList(*core.playe
     return 0;
 }
 
+fn saveState(saved: *saved_state.Saved, p: *core.player.Player, engine: *core.engine.Engine, source_key: []const u8) void {
+    const cur = p.current() orelse return;
+    const st = p.state();
+    const pos: i64 = if (st.finished) 0 else @intCast(st.position / core.pcm.rate);
+    saved.setStr("playback", "source", source_key) catch return;
+    saved.setStr("playback", "song_id", cur.id) catch return;
+    saved.setNum("playback", "position_sec", pos) catch return;
+    saved.setBool("playback", "shuffle", p.shuffle) catch return;
+    saved.setStr("playback", "repeat", @tagName(p.repeat)) catch return;
+    saved.setBool("playback", "mix", p.mix_on) catch return;
+    if (p.chance) |c| saved.setFloat("playback", "mix_chance", c.value) catch return;
+    saved.setNum("audio", "volume", engine.volume()) catch return;
+    saved.save() catch {};
+}
+
 pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
     const gpa = ctx.gpa;
     var opts = parseOptions(gpa, args) catch |e| {
@@ -703,7 +719,11 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
         if (std.mem.eql(u8, it.*, "mixpla")) it.* = "mixpla:all";
     }
     const signed_in = svc.?.session.signedIn();
-    const want_mix = opts.mix or (signed_in and !opts.no_mix);
+    const source_key = try std.mem.join(gpa, "|", opts.items);
+    defer gpa.free(source_key);
+    var saved = try saved_state.Saved.load(gpa, ctx.io, ctx.dirs.state);
+    defer saved.deinit();
+    const want_mix = if (opts.mix) true else if (opts.no_mix) false else if (saved.getBool("playback", "mix")) |m| signed_in and m else signed_in;
 
     const cfg_path = try ctx.dirs.configFile(gpa);
     defer gpa.free(cfg_path);
@@ -720,14 +740,15 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
         return 1;
     };
     try engine.startThread();
+    if (saved.getNum("audio", "volume")) |v| engine.setVolume(@intFromFloat(@max(0, @min(100, v))));
 
     var player = core.player.Player.init(gpa, ctx.io, store, engine);
     defer player.deinit();
     player.shuffle = false;
-    player.repeat = opts.repeat;
+    player.repeat = if (opts.repeat != .off) opts.repeat else if (saved.getStr("playback", "repeat")) |r| std.meta.stringToEnum(core.player.Repeat, r) orelse .off else .off;
     var stack: ?*MixStack = null;
     defer if (stack) |st| st.destroy();
-    const chance_value = opts.mix_chance orelse loaded.effective.mix_chance;
+    const chance_value = opts.mix_chance orelse (if (saved.getNum("playback", "mix_chance")) |c| @min(1.0, @max(0.0, c)) else loaded.effective.mix_chance);
 
     if (opts.mix and !signed_in) return cmd_library.signedOut(ctx);
 
@@ -751,14 +772,24 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
         return 1;
     }
     if (svc) |sv| player.log = &sv.log;
-    player.shuffle = opts.shuffle;
+    player.shuffle = opts.shuffle or (saved.getBool("playback", "shuffle") orelse false);
     if (want_mix) {
         stack = try MixStack.create(ctx, svc.?, store, chance_value);
         player.mixer = stack.?.mgr;
         player.chance = &stack.?.chance;
         player.mix_on = true;
     }
-    try player.setQueue(item_list.items, 0, true);
+    var resume_idx: usize = 0;
+    var resume_pos: u64 = 0;
+    const same_source = if (saved.getStr("playback", "source")) |s0| std.mem.eql(u8, s0, source_key) else false;
+    if (same_source) if (saved.getStr("playback", "song_id")) |sid| {
+        for (item_list.items, 0..) |it, i| if (std.mem.eql(u8, it.id, sid)) {
+            resume_idx = i;
+            if (saved.getNum("playback", "position_sec")) |ps| resume_pos = @as(u64, @intFromFloat(@max(0, ps))) * core.pcm.rate;
+        };
+    };
+    try player.setQueue(item_list.items, resume_idx, true);
+    if (resume_pos > 0) try player.startAt(player.index, resume_pos, true);
 
     var tty = term_mod.Term.enter() catch null;
     defer if (tty) |*t| t.leave();
@@ -780,6 +811,7 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
             else => {},
         };
         meter_ticks += 1;
+        if (meter_ticks % 100 == 0) saveState(&saved, &player, engine, source_key);
         meter.push(engine.peak_l.swap(0, .monotonic), engine.peak_r.swap(0, .monotonic));
         try drawStatus(ctx, &player, flash, &meter, engine.volume(), meter_ticks);
         if (player.state().finished) {
@@ -788,6 +820,7 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
         }
         if (tty) |*t| {
             if (t.readKey(50)) |k| {
+                defer saveState(&saved, &player, engine, source_key);
                 flash = "";
                 switch (k) {
                     .quit, .escape => quit = true,
@@ -842,6 +875,7 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
             try ctx.io.sleep(.fromMilliseconds(50), .awake);
         }
     }
+    saveState(&saved, &player, engine, source_key);
     player.stop();
     try ctx.out.writeAll("\n\n\n\n");
     if (stack) |st| if (st.busy()) {
