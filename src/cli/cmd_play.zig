@@ -455,14 +455,14 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
         try l2.text("  ·  ");
         try l2.text(ms.to_title);
     } else {
-        const ready = if (p.nextChange()) |nc| (nc.status orelse .pending) == .ready else false;
-        if (ready) {
-            try l2.raw(amber());
-            try l2.text("⣿ mix");
-        } else {
-            try l2.raw("\x1b[38;5;240m");
-            try l2.text("⠉ mix");
-        }
+        const st_next: ?core.transition_manager.Status = if (p.nextChange()) |nc| nc.status else null;
+        const sym: []const u8 = if (st_next != null and st_next.? == .ready) "\u{28FF} mix" else "\u{2809} mix";
+        if (st_next) |sn| switch (sn) {
+            .ready => try l2.raw(if (truecolor()) "\x1b[38;2;57;255;119m" else "\x1b[38;5;83m"),
+            .failed => try l2.raw(if (truecolor()) "\x1b[38;2;255;59;48m" else "\x1b[38;5;203m"),
+            .pending => try l2.raw(if (@divFloor(frame, 9) % 2 == 0) amber() else "\x1b[38;5;240m"),
+        } else try l2.raw("\x1b[38;5;240m");
+        try l2.text(sym);
         try l2.raw("\x1b[0m");
     }
 
