@@ -336,6 +336,11 @@ pub const Player = struct {
     }
 
     fn specsFor(self: *Player, segs: []const planner.Segment, out: *std.ArrayList(Spec)) !void {
+        var r = segs.len;
+        while (r > 0) {
+            r -= 1;
+            if (segs[r].clip == null) _ = try self.sourceOf(self.queue.items[segs[r].track_index]);
+        }
         for (segs, 0..) |seg, k| {
             const item = self.queue.items[seg.track_index];
             var info: TagInfo = undefined;
