@@ -438,7 +438,7 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
             const done: usize = @intCast((ms.elapsed_frames * 8 + total / 2) / total);
             for (0..8) |i| {
                 if (i == done) try l2.raw("\x1b[38;5;240m");
-                try l2.text("⣉");
+                try l2.text(if (i < done) "⠒" else "⠂");
             }
             try l2.raw("\x1b[0m");
             const left = (total -| ms.elapsed_frames + core.pcm.rate - 1) / core.pcm.rate;
