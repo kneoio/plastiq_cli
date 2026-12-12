@@ -328,11 +328,15 @@ fn drawEq(ctx: *main.Ctx, engine: *core.engine.Engine, sel: usize) !void {
         const l = &lines[4];
         for (0..core.eq.bands) |i| {
             if (db[i] > 0) {
+                try l.raw(dim);
+                try l.text("\u{2824}\u{2824}");
                 try l.raw(if (i == sel) amber() else gray);
-                try l.text("  \u{28FF}\u{28FF}  ");
+                try l.text("\u{2824}\u{2824}");
+                try l.raw(dim);
+                try l.text("\u{2824}\u{2824}");
             } else {
                 try l.raw(dim);
-                try l.text("\u{28E4}\u{28E4}\u{28E4}\u{28E4}\u{28E4}\u{28E4}");
+                try l.text("\u{2824}\u{2824}\u{2824}\u{2824}\u{2824}\u{2824}");
             }
         }
         try l.raw("\x1b[0m");
