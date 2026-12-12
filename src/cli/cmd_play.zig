@@ -361,7 +361,7 @@ fn drawEq(ctx: *main.Ctx, engine: *core.engine.Engine, sel: usize) !void {
     try ctx.out.flush();
 }
 
-fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: *const Meter, volume: u32, frame: usize) !void {
+fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: *const Meter, volume: u32, frame: usize, signed_in: bool) !void {
     const gpa = ctx.gpa;
     const st = p.state();
     const cur = p.current() orelse return;
@@ -423,6 +423,8 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
     if (show_next) try l1.cut(next_title, next_room);
     try l1.text(opts);
     if (flash.len > 0) try l1.print(" | {s}", .{flash});
+    const who: []const u8 = if (signed_in) " | signed in" else " | signed out";
+    if (l1.vis + cc(who) <= cols) try l1.text(who);
     try l1.raw("\x1b[0m");
 
     var l2 = Line{ .gpa = gpa, .max = cols };
@@ -475,7 +477,7 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
     var l4 = Line{ .gpa = gpa, .max = cols };
     defer l4.deinit();
     try l4.raw("\x1b[2m");
-    try l4.text("space pause · n/p skip · ←/→ seek · ↑/↓ volume · s shuffle · r repeat · m mix · e eq · o open · l log · q quit");
+    try l4.text("space pause · n/p skip · ←/→ seek · ↑/↓ volume · s shuffle · r repeat · m mix · e eq · o open · i sign in · l log · q quit");
     try l4.raw("\x1b[0m");
 
     try ctx.out.writeAll("\r\x1b[K");
@@ -964,7 +966,7 @@ fn runOnce(ctx: *main.Ctx, args: []const []const u8) !u8 {
         if (eq_open) {
             try drawEq(ctx, engine, eq_band);
         } else {
-            try drawStatus(ctx, &player, flash, &meter, engine.volume(), meter_ticks);
+            try drawStatus(ctx, &player, flash, &meter, engine.volume(), meter_ticks, if (svc) |sv| sv.session.signedIn() else false);
         }
         if (player.state().finished) {
             idle_after_finish += 1;
@@ -1009,7 +1011,7 @@ fn runOnce(ctx: *main.Ctx, args: []const []const u8) !u8 {
                             if (stack == null) {
                                 if (svc == null) svc = try services.Services.create(ctx);
                                 if (!svc.?.session.signedIn()) {
-                                    flash = "sign in to mix (plastiq login)";
+                                    flash = "sign in to mix (press i)";
                                 } else {
                                     player.log = &svc.?.log;
                                     stack = try MixStack.create(ctx, svc.?, store, chance_value);
@@ -1040,6 +1042,22 @@ fn runOnce(ctx: *main.Ctx, args: []const []const u8) !u8 {
                         'e' => {
                             eq_open = true;
                             try ctx.out.writeAll("\r\x1b[J");
+                        },
+                        'i' => {
+                            if (svc != null and svc.?.session.signedIn()) {
+                                flash = "already signed in";
+                            } else {
+                                tty.?.leave();
+                                try ctx.out.writeAll("\x1b[2J\x1b[H");
+                                try ctx.out.flush();
+                                const rc = cmd_auth.login(ctx, &.{}) catch 1;
+                                if (svc) |sv| sv.destroy();
+                                svc = try services.Services.create(ctx);
+                                player.log = &svc.?.log;
+                                tty = term_mod.Term.enter() catch null;
+                                try ctx.out.writeAll("\x1b[2J\x1b[H");
+                                if (rc != 0) flash = "sign-in failed";
+                            }
                         },
                         'o' => {
                             try ctx.out.writeAll("\r\x1b[J");
