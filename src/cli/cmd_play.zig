@@ -402,8 +402,32 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
     try l1.text(tail[0..split]);
     try l1.raw("\x1b[0m");
     try l1.raw(quiet);
-    try l1.text(tail[split..]);
-    if (show_next) try l1.cut(next_title, next_room);
+    const link_at = if (show_next) tail.len - " | next: ".len else tail.len;
+    try l1.text(tail[split..link_at]);
+    if (show_next) {
+        const link_status: ?core.transition_manager.Status = if (p.nextChange()) |nc| nc.status else null;
+        try l1.text(" ");
+        var sym: []const u8 = "|";
+        if (link_status) |ls| switch (ls) {
+            .ready => {
+                sym = "\u{2192}";
+                try l1.raw(if (truecolor()) "\x1b[38;2;57;255;119m" else "\x1b[38;5;83m");
+            },
+            .failed => {
+                sym = "!";
+                try l1.raw(if (truecolor()) "\x1b[38;2;255;59;48m" else "\x1b[38;5;203m");
+            },
+            .pending => {
+                sym = "\u{2026}";
+                try l1.raw(if (@divFloor(frame, 9) % 2 == 0) amber() else "\x1b[38;5;240m");
+            },
+        };
+        try l1.text(sym);
+        try l1.raw("\x1b[0m");
+        try l1.raw(quiet);
+        try l1.text(" next: ");
+        try l1.cut(next_title, next_room);
+    }
     try l1.text(opts);
     if (flash.len > 0) try l1.print(" | {s}", .{flash});
     const who: []const u8 = if (signed_in) " | signed in" else " | signed out";
