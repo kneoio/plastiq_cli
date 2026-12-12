@@ -813,13 +813,6 @@ fn saveState(saved: *saved_state.Saved, p: *core.player.Player, engine: *core.en
     saved.setStr("playback", "repeat", @tagName(p.repeat)) catch return;
     saved.setBool("playback", "mix", p.mix_on) catch return;
     if (p.chance) |c| saved.setFloat("playback", "mix_chance", c.value) catch return;
-    if (p.shuffle) {
-        const gpa = p.gpa;
-        const ids = gpa.alloc([]const u8, p.queue.items.len) catch return;
-        defer gpa.free(ids);
-        for (p.queue.items, 0..) |it, i| ids[i] = it.id;
-        saved.setStrs("playback", "order", ids) catch return;
-    }
     saved.setNum("audio", "volume", engine.volume()) catch return;
     var gains: [core.eq.bands]i32 = undefined;
     for (0..core.eq.bands) |i| gains[i] = engine.eq.get(i);
@@ -953,16 +946,7 @@ fn runOnce(ctx: *main.Ctx, args: []const []const u8) !u8 {
             if (saved.getNum("playback", "position_sec")) |ps| resume_pos = @as(u64, @intFromFloat(@max(0, ps))) * core.pcm.rate;
         };
     };
-    var order_ids: std.ArrayList([]const u8) = .empty;
-    defer order_ids.deinit(gpa);
-    if (same_source and player.shuffle) {
-        for (0..saved.len("playback", "order")) |i| {
-            if (saved.strAt("playback", "order", i)) |id| order_ids.append(gpa, id) catch break;
-        }
-        if (order_ids.items.len > 0) player.restore_order = order_ids.items;
-    }
     try player.setQueue(item_list.items, resume_idx, opts.autoplay);
-    player.restore_order = null;
     if (resume_pos > 0) try player.startAt(player.index, resume_pos, opts.autoplay);
 
     var tty = term_mod.Term.enter() catch null;

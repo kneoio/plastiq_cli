@@ -143,7 +143,6 @@ pub const Player = struct {
     queue: std.ArrayList(*Item) = .empty,
     index: usize = 0,
     shuffle: bool = false,
-    restore_order: ?[]const []const u8 = null,
     repeat: Repeat = .off,
     rng: std.Random.DefaultPrng,
     tags: std.AutoHashMapUnmanaged(u64, TagInfo) = .empty,
@@ -290,38 +289,10 @@ pub const Player = struct {
         self.finished = false;
         var start = index;
         if (self.shuffle and index < items.len) {
-            if (self.applyOrder(items[index])) |at| {
-                start = at;
-            } else {
-                self.reshuffle(items[index]);
-                start = 0;
-            }
+            self.reshuffle(items[index]);
+            start = 0;
         }
         try self.startAt(start, 0, autoplay);
-    }
-
-    fn applyOrder(self: *Player, cur: *Item) ?usize {
-        const ids = self.restore_order orelse return null;
-        if (ids.len != self.original.items.len) return null;
-        var tmp: std.ArrayList(*Item) = .empty;
-        defer tmp.deinit(self.gpa);
-        for (ids) |id| {
-            var found: ?*Item = null;
-            for (self.original.items) |it| {
-                if (std.mem.eql(u8, it.id, id)) found = it;
-            }
-            const it = found orelse return null;
-            for (tmp.items) |t| if (t == it) return null;
-            tmp.append(self.gpa, it) catch return null;
-        }
-        var at: ?usize = null;
-        for (tmp.items, 0..) |it, i| if (it == cur) {
-            at = i;
-        };
-        const pos = at orelse return null;
-        self.queue.clearRetainingCapacity();
-        self.queue.appendSliceAssumeCapacity(tmp.items);
-        return pos;
     }
 
     fn reshuffle(self: *Player, first: *Item) void {
