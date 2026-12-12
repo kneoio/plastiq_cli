@@ -370,12 +370,14 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
     const head = std.fmt.bufPrint(&hb, " {d}/{d} ", .{ st.index + 1, st.count }) catch "";
     var tb: [96]u8 = undefined;
     var ob: [96]u8 = undefined;
-    var opts = std.fmt.bufPrint(&ob, " | shuffle {s} repeat {s} mix {s}", .{
+    var mb: [24]u8 = undefined;
+    const mixs = if (p.mix_on) (if (p.chance) |c| std.fmt.bufPrint(&mb, "on {d}%", .{@as(i64, @intFromFloat(@round(c.value * 100)))}) catch "on" else "on") else "off";
+    var opts = std.fmt.bufPrint(&ob, " | shuffle {s}, repeat {s}, mix {s}", .{
         if (st.shuffle) "on" else "off",
         @tagName(st.repeat),
-        if (p.mix_on) "on" else "off",
+        mixs,
     }) catch "";
-    if (l1.vis + cc(head) + 24 + cc(opts) + 8 > cols) opts = std.fmt.bufPrint(&ob, " | mix {s}", .{if (p.mix_on) "on" else "off"}) catch "";
+    if (l1.vis + cc(head) + 24 + cc(opts) + 8 > cols) opts = std.fmt.bufPrint(&ob, " | mix {s}", .{mixs}) catch "";
     const flash_len = if (flash.len > 0) 3 + cc(flash) else 0;
     var show_next = true;
     var tail = std.fmt.bufPrint(&tb, " {s}/{s} vol {d}% | next: ", .{ pos, dur, volume }) catch "";
@@ -485,7 +487,7 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
     var l4 = Line{ .gpa = gpa, .max = cols };
     defer l4.deinit();
     try l4.raw("\x1b[2m");
-    try l4.text("space pause · n/p skip · ←/→ seek · ↑/↓ volume · s shuffle · r repeat · m mix · e eq · o open · i sign in · l log · q quit");
+    try l4.text("space pause · n/p skip · ←/→ seek · ↑/↓ volume · s shuffle · r repeat · m mix · +/- chance · e eq · o open · i sign in · l log · q quit");
     try l4.raw("\x1b[0m");
 
     try ctx.out.writeAll("\r\x1b[K");
@@ -811,6 +813,13 @@ fn saveState(saved: *saved_state.Saved, p: *core.player.Player, engine: *core.en
     saved.setStr("playback", "repeat", @tagName(p.repeat)) catch return;
     saved.setBool("playback", "mix", p.mix_on) catch return;
     if (p.chance) |c| saved.setFloat("playback", "mix_chance", c.value) catch return;
+    if (p.shuffle) {
+        const gpa = p.gpa;
+        const ids = gpa.alloc([]const u8, p.queue.items.len) catch return;
+        defer gpa.free(ids);
+        for (p.queue.items, 0..) |it, i| ids[i] = it.id;
+        saved.setStrs("playback", "order", ids) catch return;
+    }
     saved.setNum("audio", "volume", engine.volume()) catch return;
     var gains: [core.eq.bands]i32 = undefined;
     for (0..core.eq.bands) |i| gains[i] = engine.eq.get(i);
@@ -944,7 +953,16 @@ fn runOnce(ctx: *main.Ctx, args: []const []const u8) !u8 {
             if (saved.getNum("playback", "position_sec")) |ps| resume_pos = @as(u64, @intFromFloat(@max(0, ps))) * core.pcm.rate;
         };
     };
+    var order_ids: std.ArrayList([]const u8) = .empty;
+    defer order_ids.deinit(gpa);
+    if (same_source and player.shuffle) {
+        for (0..saved.len("playback", "order")) |i| {
+            if (saved.strAt("playback", "order", i)) |id| order_ids.append(gpa, id) catch break;
+        }
+        if (order_ids.items.len > 0) player.restore_order = order_ids.items;
+    }
     try player.setQueue(item_list.items, resume_idx, opts.autoplay);
+    player.restore_order = null;
     if (resume_pos > 0) try player.startAt(player.index, resume_pos, opts.autoplay);
 
     var tty = term_mod.Term.enter() catch null;
@@ -1030,11 +1048,11 @@ fn runOnce(ctx: *main.Ctx, args: []const []const u8) !u8 {
                             if (stack != null) player.setMixing(!player.mix_on);
                         },
                         '+', '=' => if (player.chance) |c| {
-                            c.value = @min(1.0, @round((c.value + 0.1) * 10) / 10);
+                            c.value = @min(1.0, @round((c.value + 0.05) * 20) / 20);
                             player.dirty = true;
                         },
                         '-' => if (player.chance) |c| {
-                            c.value = @max(0.0, @round((c.value - 0.1) * 10) / 10);
+                            c.value = @max(0.0, @round((c.value - 0.05) * 20) / 20);
                             player.dirty = true;
                         },
                         'l' => if (svc) |sv| {

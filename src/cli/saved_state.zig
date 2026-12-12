@@ -91,6 +91,27 @@ pub const Saved = struct {
         try self.put(sec, key, .{ .array = arr });
     }
 
+    pub fn setStrs(self: *Saved, sec: []const u8, key: []const u8, vals: []const []const u8) !void {
+        const a = self.arena.allocator();
+        var arr = try std.json.Array.initCapacity(a, vals.len);
+        for (vals) |v| arr.appendAssumeCapacity(.{ .string = try a.dupe(u8, v) });
+        try self.put(sec, key, .{ .array = arr });
+    }
+
+    pub fn strAt(self: *const Saved, sec: []const u8, key: []const u8, idx: usize) ?[]const u8 {
+        const v = self.peek(sec, key) orelse return null;
+        if (v != .array or idx >= v.array.items.len) return null;
+        return switch (v.array.items[idx]) {
+            .string => |t| t,
+            else => null,
+        };
+    }
+
+    pub fn len(self: *const Saved, sec: []const u8, key: []const u8) usize {
+        const v = self.peek(sec, key) orelse return 0;
+        return if (v == .array) v.array.items.len else 0;
+    }
+
     pub fn getInt(self: *const Saved, sec: []const u8, key: []const u8, idx: usize) ?i32 {
         const v = self.peek(sec, key) orelse return null;
         if (v != .array or idx >= v.array.items.len) return null;
