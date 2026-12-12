@@ -2,6 +2,7 @@ const std = @import("std");
 const core = @import("plastiq_core");
 const main = @import("main.zig");
 const services = @import("services.zig");
+const term = @import("term.zig");
 
 pub const exit_signed_out: u8 = 4;
 
@@ -50,7 +51,12 @@ pub fn login(ctx: *main.Ctx, args: []const []const u8) !u8 {
             return 1;
         },
     };
-    try ctx.out.print("Signed in as {s}\n", .{email.items});
+    if (term.cols() > 0) {
+        try ctx.out.writeAll("\x1b[2J\x1b[3J\x1b[H");
+    } else {
+        try ctx.out.writeAll("Signed in\n");
+    }
+    try ctx.out.flush();
     return 0;
 }
 
