@@ -44,7 +44,7 @@ const play_usage =
     \\  --tempo slow,medium,fast  --mood m  --genre g   filter Mixpla songs
     \\
     \\keys: space pause, n/p skip, left/right seek, up/down volume, s shuffle, r repeat,
-    \\      m mixing, +/- mix chance, l mix log, esc or q quit
+    \\      m mixing, +/- mix chance, e equalizer, o open source, l mix log, esc or q quit
     \\
 ;
 

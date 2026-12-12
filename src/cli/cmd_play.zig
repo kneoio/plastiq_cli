@@ -481,7 +481,7 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
     var l4 = Line{ .gpa = gpa, .max = cols };
     defer l4.deinit();
     try l4.raw("\x1b[2m");
-    try l4.text("space pause · n/p skip · ←/→ seek · ↑/↓ volume · s shuffle · r repeat · m mix · e eq · l log · q quit");
+    try l4.text("space pause · n/p skip · ←/→ seek · ↑/↓ volume · s shuffle · r repeat · m mix · e eq · o open · l log · q quit");
     try l4.raw("\x1b[0m");
 
     try ctx.out.writeAll("\r\x1b[K");
@@ -814,7 +814,25 @@ fn saveState(saved: *saved_state.Saved, p: *core.player.Player, engine: *core.en
     saved.save() catch {};
 }
 
+var pending_switch: ?[]u8 = null;
+
 pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
+    var cur: []const []const u8 = args;
+    var next_args: [2][]const u8 = undefined;
+    var owned: ?[]u8 = null;
+    defer if (owned) |o| ctx.gpa.free(o);
+    while (true) {
+        const rc = try runOnce(ctx, cur);
+        const next = pending_switch orelse return rc;
+        pending_switch = null;
+        if (owned) |o| ctx.gpa.free(o);
+        owned = next;
+        next_args = .{ "--autoplay", next };
+        cur = &next_args;
+    }
+}
+
+fn runOnce(ctx: *main.Ctx, args: []const []const u8) !u8 {
     const gpa = ctx.gpa;
     var opts = parseOptions(gpa, args) catch |e| {
         try ctx.err.print("plastiq: bad play arguments: {s}\n", .{@errorName(e)});
@@ -1029,6 +1047,16 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
                             eq_open = true;
                             try ctx.out.writeAll("\r\x1b[J");
                         },
+                        'o' => {
+                            try ctx.out.writeAll("\r\x1b[J");
+                            const picked = chooseSource(ctx) catch null;
+                            if (picked) |src| {
+                                pending_switch = src;
+                                quit = true;
+                            } else {
+                                try ctx.out.writeAll("\x1b[2J\x1b[H");
+                            }
+                        },
                         'q' => quit = true,
                         else => {},
                     },
@@ -1039,10 +1067,10 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
         }
     }
     saveState(&saved, &player, engine, source_key);
-    if (eq_open) try ctx.out.writeAll("\r\x1b[J");
+    if (eq_open or pending_switch != null) try ctx.out.writeAll("\r\x1b[J");
     player.stop();
-    try ctx.out.writeAll("\n\n\n\n");
-    if (stack) |st| if (st.busy()) {
+    if (pending_switch == null) try ctx.out.writeAll("\n\n\n\n");
+    if (stack) |st| if (st.busy() and pending_switch == null) {
         try ctx.out.flush();
         if (tty) |*t| t.leave();
         std.process.exit(0);
