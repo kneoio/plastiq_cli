@@ -154,6 +154,8 @@ pub const Player = struct {
     last_drawn: ?*Item = null,
     playing_clip: bool = false,
     audible: ?TagInfo = null,
+    jump_t: ?Io.Timestamp = null,
+    buf_t: ?Io.Timestamp = null,
     audible_frame: u64 = 0,
     next_tag: u64 = 1,
     position: u64 = 0,
@@ -496,6 +498,7 @@ pub const Player = struct {
         self.started = true;
         self.last_replanned = null;
         self.shown_key = null;
+        self.jump_t = Io.Clock.awake.now(self.io);
         try self.events.append(self.gpa, .{ .song_changed = index });
         self.ensureTransitions();
     }
@@ -585,9 +588,27 @@ pub const Player = struct {
         }
     }
 
+    fn noteBuffering(self: *Player, now_buffering: bool) void {
+        const l = self.log orelse return;
+        const now = Io.Clock.awake.now(self.io);
+        if (now_buffering and self.buf_t == null) {
+            self.buf_t = now;
+            const jumped = if (self.jump_t) |j| j.durationTo(now).toMilliseconds() < 3000 else false;
+            const title: []const u8 = if (self.current()) |c| c.title else "";
+            l.add("Buffering at \"{s}\" {d}s ({s})", .{ title, self.position / pcm.rate, if (jumped) "after a jump: next, previous, seek or start" else "during playback" });
+        } else if (!now_buffering) {
+            if (self.buf_t) |t0| {
+                const ms = t0.durationTo(now).toMilliseconds();
+                l.add("Buffering over after {d}.{d} s", .{ @divFloor(ms, 1000), @divFloor(@mod(ms, 1000), 100) });
+                self.buf_t = null;
+            }
+        }
+    }
+
     pub fn tick(self: *Player) !void {
         if (!self.started) return;
         const snap = self.engine.snapshot();
+        self.noteBuffering(snap.buffering);
         self.buffering = snap.buffering;
         self.playing = snap.playing;
         var index_changed = false;
@@ -1045,4 +1066,26 @@ test "a mix that arrives while the song plays is still used" {
 
 test "a mix that arrives too late is not used" {
     try runMixCase(6 * pcm.rate, .{ .a = 8 * pcm.rate, .clip = 0, .b = 8 * pcm.rate });
+}
+
+test "buffering is written to the log with its cause and length" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var nb: [64]u8 = undefined;
+    const env = try testEnv(gpa, io, &nb);
+    defer Io.Dir.cwd().deleteTree(io, env.dir) catch {};
+    defer env.store.deinit();
+    defer env.engine.deinit();
+    var log = try MixLog.init(gpa, io, null);
+    defer log.deinit();
+    var p = Player.init(gpa, io, env.store, env.engine);
+    defer p.deinit();
+    p.log = &log;
+    p.noteBuffering(true);
+    p.noteBuffering(true);
+    p.noteBuffering(false);
+    p.noteBuffering(false);
+    try testing.expectEqual(@as(usize, 2), log.lines.items.len);
+    try testing.expect(std.mem.indexOf(u8, log.lines.items[0], "Buffering at") != null);
+    try testing.expect(std.mem.indexOf(u8, log.lines.items[1], "Buffering over after 0.") != null);
 }
