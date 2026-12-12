@@ -1,6 +1,6 @@
 .{
     .name = .plastiq_cli,
-    .version = "0.1.12",
+    .version = "0.1.13",
     .dependencies = .{
         .opus = .{ .path = "third_party/opus" },
         .ogg = .{ .path = "third_party/ogg" },
