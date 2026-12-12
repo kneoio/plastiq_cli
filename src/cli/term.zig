@@ -15,6 +15,13 @@ pub const Key = union(enum) {
 
 const win = struct {
     const Handle = *anyopaque;
+    const Coord = extern struct { x: i16, y: i16 };
+    const Rect = extern struct { left: i16, top: i16, right: i16, bottom: i16 };
+    const BufferInfo = extern struct { size: Coord, cursor: Coord, attrs: u16, window: Rect, max: Coord };
+    extern "kernel32" fn GetConsoleScreenBufferInfo(h: Handle, info: *BufferInfo) callconv(.winapi) i32;
+    extern "kernel32" fn GetConsoleOutputCP() callconv(.winapi) u32;
+    extern "kernel32" fn SetConsoleOutputCP(cp: u32) callconv(.winapi) i32;
+    const std_error: u32 = 0xFFFFFFF4;
     extern "kernel32" fn GetStdHandle(n: u32) callconv(.winapi) ?Handle;
     extern "kernel32" fn GetConsoleMode(h: Handle, mode: *u32) callconv(.winapi) i32;
     extern "kernel32" fn SetConsoleMode(h: Handle, mode: u32) callconv(.winapi) i32;
@@ -90,6 +97,32 @@ const PosixTerm = struct {
         return parseKey(buf[0..n]);
     }
 };
+
+pub fn cols() i32 {
+    if (builtin.os.tag != .windows) return core_c.pq_tty_cols();
+    const h = win.GetStdHandle(win.std_output) orelse return 0;
+    var info: win.BufferInfo = undefined;
+    if (win.GetConsoleScreenBufferInfo(h, &info) == 0) return 0;
+    return @as(i32, info.window.right) - @as(i32, info.window.left) + 1;
+}
+
+pub fn setupConsole() u32 {
+    if (builtin.os.tag != .windows) return 0;
+    const prev = win.GetConsoleOutputCP();
+    _ = win.SetConsoleOutputCP(65001);
+    for ([_]u32{ win.std_output, win.std_error }) |id| {
+        const h = win.GetStdHandle(id) orelse continue;
+        var mode: u32 = 0;
+        if (win.GetConsoleMode(h, &mode) == 0) continue;
+        _ = win.SetConsoleMode(h, mode | win.enable_processed_output | win.enable_virtual_terminal_processing);
+    }
+    return prev;
+}
+
+pub fn restoreConsole(prev: u32) void {
+    if (builtin.os.tag != .windows or prev == 0) return;
+    _ = win.SetConsoleOutputCP(prev);
+}
 
 pub const Term = if (builtin.os.tag == .windows) WinTerm else PosixTerm;
 

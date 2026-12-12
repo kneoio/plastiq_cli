@@ -60,6 +60,8 @@ pub fn main(init: std.process.Init) !u8 {
     const err = &err_w.interface;
     defer out.flush() catch {};
     defer err.flush() catch {};
+    const prev_cp = term.setupConsole();
+    defer term.restoreConsole(prev_cp);
 
     const argv = try init.minimal.args.toSlice(init.arena.allocator());
     const parsed = try args_mod.parse(gpa, argv[1..]);

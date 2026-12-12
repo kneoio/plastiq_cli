@@ -294,7 +294,7 @@ fn eqBars(n: usize) []const u8 {
 
 fn drawEq(ctx: *main.Ctx, engine: *core.engine.Engine, sel: usize) !void {
     const gpa = ctx.gpa;
-    const cols_raw = core.c.pq_tty_cols();
+    const cols_raw = term_mod.cols();
     const cols: usize = if (cols_raw > 20) @intCast(cols_raw - 1) else 100;
     const gray = "\x1b[38;5;245m";
     const dim = "\x1b[38;5;240m";
@@ -375,7 +375,7 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
     const gpa = ctx.gpa;
     const st = p.state();
     const cur = p.current() orelse return;
-    const cols_raw = core.c.pq_tty_cols();
+    const cols_raw = term_mod.cols();
     const cols: usize = if (cols_raw > 20) @intCast(cols_raw - 1) else 100;
     var b1: [16]u8 = undefined;
     var b2: [16]u8 = undefined;
