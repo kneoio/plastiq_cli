@@ -292,13 +292,23 @@ fn eqBars(n: usize) []const u8 {
     };
 }
 
+fn eqBarsDown(n: usize) []const u8 {
+    return switch (n) {
+        0 => "\u{2800}\u{2800}",
+        1 => "\u{2809}\u{2809}",
+        2 => "\u{281B}\u{281B}",
+        3 => "\u{283F}\u{283F}",
+        else => "\u{28FF}\u{28FF}",
+    };
+}
+
 fn drawEq(ctx: *main.Ctx, engine: *core.engine.Engine, sel: usize) !void {
     const gpa = ctx.gpa;
     const cols_raw = term_mod.cols();
     const cols: usize = if (cols_raw > 20) @intCast(cols_raw - 1) else 100;
     const gray = "\x1b[38;5;245m";
     const dim = "\x1b[38;5;240m";
-    var lines: [11]Line = undefined;
+    var lines: [10]Line = undefined;
     for (&lines) |*l| l.* = Line{ .gpa = gpa, .max = cols };
     defer for (&lines) |*l| l.deinit();
     var db: [core.eq.bands]i32 = undefined;
@@ -311,67 +321,43 @@ fn drawEq(ctx: *main.Ctx, engine: *core.engine.Engine, sel: usize) !void {
     try lines[0].print("{s}  {s} dB", .{ eq_names[sel], eqDb(&nb, db[sel]) });
     try lines[0].raw("\x1b[0m");
 
-    for (0..3) |r| {
-        const rb: usize = 5 - r;
-        const l = &lines[1 + r];
+    for (0..3) |j| {
+        const up = &lines[1 + j];
+        const down = &lines[4 + j];
         for (0..core.eq.bands) |i| {
-            const h: usize = @intCast(db[i] + core.eq.max_db);
-            const n = @min(4, h -| rb * 4);
-            try l.raw(if (i == sel) amber() else gray);
-            try l.text("  ");
-            try l.text(eqBars(n));
-            try l.text("  ");
+            const col = if (i == sel) amber() else gray;
+            const above: usize = if (db[i] > 0) @intCast(db[i]) else 0;
+            const below: usize = if (db[i] < 0) @intCast(-db[i]) else 0;
+            try up.raw(col);
+            try up.text("  ");
+            try up.text(eqBars(@min(4, above -| (2 - j) * 4)));
+            try up.text("  ");
+            try down.raw(col);
+            try down.text("  ");
+            try down.text(eqBarsDown(@min(4, below -| j * 4)));
+            try down.text("  ");
         }
-        try l.raw("\x1b[0m");
-    }
-    {
-        const l = &lines[4];
-        for (0..core.eq.bands) |i| {
-            if (db[i] > 0) {
-                try l.raw(dim);
-                try l.text("\u{2824}\u{2824}");
-                try l.raw(if (i == sel) amber() else gray);
-                try l.text("\u{2824}\u{2824}");
-                try l.raw(dim);
-                try l.text("\u{2824}\u{2824}");
-            } else {
-                try l.raw(dim);
-                try l.text("\u{2824}\u{2824}\u{2824}\u{2824}\u{2824}\u{2824}");
-            }
-        }
-        try l.raw("\x1b[0m");
-    }
-    for (0..3) |r| {
-        const rb: usize = 2 - r;
-        const l = &lines[5 + r];
-        for (0..core.eq.bands) |i| {
-            const h: usize = @intCast(db[i] + core.eq.max_db);
-            const n = @min(4, h -| rb * 4);
-            try l.raw(if (i == sel) amber() else gray);
-            try l.text("  ");
-            try l.text(eqBars(n));
-            try l.text("  ");
-        }
-        try l.raw("\x1b[0m");
+        try up.raw("\x1b[0m");
+        try down.raw("\x1b[0m");
     }
     for (0..core.eq.bands) |i| {
-        try lines[8].raw(if (i == sel) amber() else gray);
-        try eqPad(&lines[8], eq_labels[i], eq_cell);
+        try lines[7].raw(if (i == sel) amber() else gray);
+        try eqPad(&lines[7], eq_labels[i], eq_cell);
         var vb: [16]u8 = undefined;
-        try lines[9].raw(if (i == sel) amber() else dim);
-        try eqPad(&lines[9], eqDb(&vb, db[i]), eq_cell);
+        try lines[8].raw(if (i == sel) amber() else dim);
+        try eqPad(&lines[8], eqDb(&vb, db[i]), eq_cell);
     }
+    try lines[7].raw("\x1b[0m");
     try lines[8].raw("\x1b[0m");
+    try lines[9].raw("\x1b[2m");
+    try lines[9].text("\u{2190}/\u{2192} band \u{00B7} \u{2191}/\u{2193} level \u{00B7} 0 reset \u{00B7} e/esc done");
     try lines[9].raw("\x1b[0m");
-    try lines[10].raw("\x1b[2m");
-    try lines[10].text("\u{2190}/\u{2192} band \u{00B7} \u{2191}/\u{2193} level \u{00B7} 0 reset \u{00B7} e/esc done");
-    try lines[10].raw("\x1b[0m");
 
     for (&lines, 0..) |*l, i| {
         try ctx.out.writeAll(if (i == 0) "\r\x1b[K" else "\n\r\x1b[K");
         try ctx.out.writeAll(l.buf.items);
     }
-    try ctx.out.writeAll("\x1b[10A");
+    try ctx.out.writeAll("\x1b[9A");
     try ctx.out.flush();
 }
 
