@@ -292,16 +292,6 @@ fn eqBars(n: usize) []const u8 {
     };
 }
 
-fn eqBarsDown(n: usize) []const u8 {
-    return switch (n) {
-        0 => "\u{2800}\u{2800}",
-        1 => "\u{2809}\u{2809}",
-        2 => "\u{281B}\u{281B}",
-        3 => "\u{283F}\u{283F}",
-        else => "\u{28FF}\u{28FF}",
-    };
-}
-
 fn drawEq(ctx: *main.Ctx, engine: *core.engine.Engine, sel: usize) !void {
     const gpa = ctx.gpa;
     const cols_raw = term_mod.cols();
@@ -321,24 +311,17 @@ fn drawEq(ctx: *main.Ctx, engine: *core.engine.Engine, sel: usize) !void {
     try lines[0].print("{s}  {s} dB", .{ eq_names[sel], eqDb(&nb, db[sel]) });
     try lines[0].raw("\x1b[0m");
 
-    for (0..3) |j| {
-        const up = &lines[1 + j];
-        const down = &lines[4 + j];
+    for (0..6) |j| {
+        const l = &lines[1 + j];
+        const rb: usize = 5 - j;
         for (0..core.eq.bands) |i| {
-            const col = if (i == sel) amber() else gray;
-            const above: usize = if (db[i] > 0) @intCast(db[i]) else 0;
-            const below: usize = if (db[i] < 0) @intCast(-db[i]) else 0;
-            try up.raw(col);
-            try up.text("  ");
-            try up.text(eqBars(@min(4, above -| (2 - j) * 4)));
-            try up.text("  ");
-            try down.raw(col);
-            try down.text("  ");
-            try down.text(eqBarsDown(@min(4, below -| j * 4)));
-            try down.text("  ");
+            const h: usize = @intCast(db[i] + core.eq.max_db);
+            try l.raw(if (i == sel) amber() else gray);
+            try l.text("  ");
+            try l.text(eqBars(@min(4, h -| rb * 4)));
+            try l.text("  ");
         }
-        try up.raw("\x1b[0m");
-        try down.raw("\x1b[0m");
+        try l.raw("\x1b[0m");
     }
     for (0..core.eq.bands) |i| {
         try lines[7].raw(if (i == sel) amber() else gray);
