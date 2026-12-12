@@ -424,12 +424,20 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
         title_room = if (show_next) @min(title_len, @max(8, avail / 2)) else avail;
         next_room = avail -| title_room;
     }
+    const quiet = "\x1b[38;5;242m";
+    try l1.raw(quiet);
     try l1.text(head);
+    try l1.raw("\x1b[1;97m");
     try l1.cut(cur.title, title_room);
-    try l1.text(tail);
+    const split = std.mem.indexOf(u8, tail, " vol ") orelse tail.len;
+    try l1.text(tail[0..split]);
+    try l1.raw("\x1b[0m");
+    try l1.raw(quiet);
+    try l1.text(tail[split..]);
     if (show_next) try l1.cut(next_title, next_room);
     try l1.text(opts);
     if (flash.len > 0) try l1.print(" | {s}", .{flash});
+    try l1.raw("\x1b[0m");
 
     var l2 = Line{ .gpa = gpa, .max = cols };
     defer l2.deinit();

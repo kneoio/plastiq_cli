@@ -8,7 +8,7 @@ Get the file for your system from the [latest release](../../releases/latest):
 
 | System | File |
 |---|---|
-| Windows | `plastiq-windows-x86_64.msi` (installer, adds plastiq to PATH), `plastiq-windows-x86_64.exe`, `.zip` |
+| Windows | `plastiq-windows-x86_64.exe` (one file, no installer), or the `.zip` |
 | Ubuntu / Debian | `plastiq_<version>_amd64.deb` (`sudo apt install ./file.deb`) |
 | macOS | `plastiq-macos-arm64.tar.gz`, `plastiq-macos-x86_64.tar.gz` |
 

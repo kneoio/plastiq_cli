@@ -40,25 +40,10 @@ jobs:
           elif [ "${{ runner.os }}" = "macOS" ]; then
             tar -czf ../../dist/plastiq-${{ matrix.name }}.tar.gz plastiq
           fi
-      - name: Windows installer
+      - name: Windows executable
         if: runner.os == 'Windows'
         shell: bash
-        run: |
-          version=$(grep -oP '\.version = "\K[^"]+' build.zig.zon)
-          dotnet tool install --global wix --version 4.0.5
-          cp zig-out/bin/plastiq.exe dist/plastiq-windows-x86_64.exe
-          cp zig-out/bin/plastiq.exe packaging/plastiq.exe
-          wix build -arch x64 -d Version=$version -d Exe="$(pwd -W)\\packaging\\plastiq.exe" packaging/plastiq.wxs -o dist/plastiq-windows-x86_64.msi
-          rm -f dist/*.wixpdb
-      - name: Test the installer
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Start-Process msiexec -ArgumentList '/i', "$PWD\dist\plastiq-windows-x86_64.msi", '/qn' -Wait
-          & "C:\Program Files\Plastiq\plastiq.exe" help
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          $path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-          if ($path -notlike '*Program Files\Plastiq*') { exit 1 }
+        run: cp zig-out/bin/plastiq.exe dist/plastiq-windows-x86_64.exe
       - name: Debian package
         if: runner.os == 'Linux'
         shell: bash
