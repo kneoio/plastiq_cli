@@ -344,6 +344,22 @@ fn drawEq(ctx: *main.Ctx, engine: *core.engine.Engine, sel: usize) !void {
     try ctx.out.flush();
 }
 
+fn partBytes(io: std.Io, path: []const u8) u64 {
+    const dir_path = std.fs.path.dirname(path) orelse return 0;
+    const base = std.fs.path.basename(path);
+    var dir = std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return 0;
+    defer dir.close(io);
+    var best: u64 = 0;
+    var it = dir.iterate();
+    while (it.next(io) catch null) |e| {
+        if (e.kind != .file) continue;
+        if (!std.mem.startsWith(u8, e.name, base) or !std.mem.endsWith(u8, e.name, ".part")) continue;
+        const st = dir.statFile(io, e.name, .{}) catch continue;
+        best = @max(best, st.size);
+    }
+    return best;
+}
+
 fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: *const Meter, volume: u32, frame: usize, signed_in: bool) !void {
     const gpa = ctx.gpa;
     const st = p.state();
@@ -353,7 +369,17 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
     var b1: [16]u8 = undefined;
     var b2: [16]u8 = undefined;
     const pos = clock(&b1, st.position);
-    const dur = if (st.duration) |d| clock(&b2, d) else "--:--";
+    var dur: []const u8 = if (st.duration) |d| clock(&b2, d) else "--:--";
+    if (st.duration == null and st.position == 0 and !st.finished and st.playing) {
+        if (cur.cloud != null) {
+            const got = partBytes(ctx.io, cur.path);
+            const spin = spin_frames[frame % spin_frames.len];
+            dur = if (got > 0)
+                std.fmt.bufPrint(&b2, "{s} {d:.1} MB", .{ spin, @as(f64, @floatFromInt(got)) / 1048576.0 }) catch dur
+            else
+                std.fmt.bufPrint(&b2, "{s} loading", .{spin}) catch dur;
+        }
+    }
     const waiting = st.playing and !st.finished and (st.buffering or p.audible == null);
     const icon: []const u8 = if (st.finished) "■" else if (!st.playing) "⏸" else if (waiting) spin_frames[frame % spin_frames.len] else "▶";
     const next_title = if (p.nextItem()) |n| n.title else "none";
@@ -487,7 +513,10 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
     var l4 = Line{ .gpa = gpa, .max = cols };
     defer l4.deinit();
     try l4.raw("\x1b[2m");
-    try l4.text("space pause · n/p skip · ←/→ seek · ↑/↓ volume · s shuffle · r repeat · m mix · +/- chance · e eq · o open · i sign in · l log · q quit");
+    try l4.text(if (signed_in)
+        "space pause · n/p skip · ←/→ seek · ↑/↓ volume · s shuffle · r repeat · m mix · +/- chance · e eq · o open · l log · q quit"
+    else
+        "space pause · n/p skip · ←/→ seek · ↑/↓ volume · s shuffle · r repeat · m mix · +/- chance · e eq · o open · i sign in · l log · q quit");
     try l4.raw("\x1b[0m");
 
     try ctx.out.writeAll("\r\x1b[K");
