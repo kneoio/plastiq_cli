@@ -593,26 +593,32 @@ fn chooseSource(ctx: *main.Ctx) !?[]u8 {
     var sel: usize = 0;
     var note: []const u8 = "";
     var rescan = true;
+    var redraw = true;
     while (true) {
         if (rescan) {
             freeEntries(gpa, &entries);
             try listEntries(gpa, ctx.io, cwd, &entries);
             rescan = false;
+            redraw = true;
         }
-        const rows: usize = 14;
-        const first = if (sel >= rows) sel + 1 - rows else 0;
-        try ctx.out.writeAll("\x1b[2J\x1b[H");
-        try ctx.out.writeAll("Choose source\r\n\r\nCloud\r\n");
-        for (entries.items, 0..) |e, i| {
-            if (i == 1) try ctx.out.print("\r\nOn this computer: {s}\r\n", .{cwd});
-            if (i < first or i >= first + rows) continue;
-            try ctx.out.print("{s} {s}", .{ if (i == sel) ">" else " ", e.label });
-            if (e.kind == .here or e.kind == .folder) try ctx.out.print("  ({d})", .{e.count});
-            try ctx.out.writeAll("\r\n");
+        if (redraw) {
+            const rows: usize = 14;
+            const first = if (sel >= rows) sel + 1 - rows else 0;
+            try ctx.out.writeAll("\x1b[H\x1b[J");
+            try ctx.out.writeAll("Choose source\r\n\r\nCloud\r\n");
+            for (entries.items, 0..) |e, i| {
+                if (i == 1) try ctx.out.print("\r\nOn this computer: {s}\r\n", .{cwd});
+                if (i < first or i >= first + rows) continue;
+                try ctx.out.print("{s} {s}", .{ if (i == sel) ">" else " ", e.label });
+                if (e.kind == .here or e.kind == .folder) try ctx.out.print("  ({d})", .{e.count});
+                try ctx.out.writeAll("\r\n");
+            }
+            try ctx.out.print("\r\n{s}\r\nup/down move, enter open or play, left back, q quit\r\n", .{note});
+            try ctx.out.flush();
+            redraw = false;
         }
-        try ctx.out.print("\r\n{s}\r\nup/down move, enter open or play, left back, q quit\r\n", .{note});
-        try ctx.out.flush();
         const k = tty.readKey(200) orelse continue;
+        redraw = true;
         note = "";
         switch (k) {
             .up => sel = if (sel > 0) sel - 1 else 0,
@@ -644,7 +650,7 @@ fn chooseSource(ctx: *main.Ctx) !?[]u8 {
                             if (e.count == 0) {
                                 note = "no audio in this folder";
                             } else {
-                                try ctx.out.writeAll("\x1b[2J\x1b[H");
+                                try ctx.out.writeAll("\x1b[H\x1b[J");
                                 return try gpa.dupe(u8, e.path.?);
                             }
                         },
