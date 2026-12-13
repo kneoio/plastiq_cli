@@ -846,7 +846,7 @@ fn saveState(saved: *saved_state.Saved, p: *core.player.Player, engine: *core.en
     saved.setNum("playback", "position_sec", pos) catch return;
     saved.setBool("playback", "shuffle", p.shuffle) catch return;
     saved.setStr("playback", "repeat", @tagName(p.repeat)) catch return;
-    saved.setBool("playback", "mix", p.mix_on) catch return;
+    if (p.mixer != null) saved.setBool("playback", "mix", p.mix_on) catch return;
     if (p.chance) |c| saved.setFloat("playback", "mix_chance", c.value) catch return;
     saved.setNum("audio", "volume", engine.volume()) catch return;
     var gains: [core.eq.bands]i32 = undefined;
