@@ -838,6 +838,14 @@ pub fn run(ctx: *main.Ctx, args: []const []const u8) !u8 {
     }
 }
 
+fn sessionAlive(ctx: *main.Ctx, svc: *services.Services) bool {
+    if (!svc.session.signedIn()) return false;
+    const token = svc.session.accessTokenOwned(ctx.gpa) catch return true;
+    const t = token orelse return false;
+    ctx.gpa.free(t);
+    return true;
+}
+
 fn runOnce(ctx: *main.Ctx, args: []const []const u8) !u8 {
     const gpa = ctx.gpa;
     var opts = parseOptions(gpa, args) catch |e| {
@@ -852,7 +860,7 @@ fn runOnce(ctx: *main.Ctx, args: []const []const u8) !u8 {
     var chosen: ?[]u8 = null;
     defer if (chosen) |c| gpa.free(c);
     if (opts.items.len == 0) {
-        if (svc.?.session.signedIn()) {
+        if (sessionAlive(ctx, svc.?)) {
             chosen = try gpa.dupe(u8, "mixpla:all");
         } else {
             switch (try askSignedOut(ctx)) {
