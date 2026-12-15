@@ -5,6 +5,7 @@ const saved_state = @import("saved_state.zig");
 const term_mod = @import("term.zig");
 const services = @import("services.zig");
 const cmd_library = @import("cmd_library.zig");
+const party_screen = @import("party_screen.zig");
 const cmd_auth = @import("cmd_auth.zig");
 
 const audio_exts = [_][]const u8{ ".wav", ".mp3", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".wma", ".aif", ".aiff" };
@@ -546,9 +547,21 @@ fn countAudio(gpa: std.mem.Allocator, io: std.Io, path: []const u8) usize {
 const Entry = struct {
     label: []u8,
     path: ?[]u8,
-    kind: enum { cloud, here, up, folder },
+    kind: enum { cloud, here, up, folder, party },
     count: usize = 0,
 };
+
+fn isScript(name: []const u8) bool {
+    return name[0] != '.' and std.ascii.endsWithIgnoreCase(name, ".txt");
+}
+
+fn hasScript(io: std.Io, path: []const u8) bool {
+    var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return false;
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (it.next(io) catch null) |e| if (e.kind == .file and isScript(e.name)) return true;
+    return false;
+}
 
 fn freeEntries(gpa: std.mem.Allocator, list: *std.ArrayList(Entry)) void {
     for (list.items) |e| {
@@ -572,8 +585,14 @@ fn listEntries(gpa: std.mem.Allocator, io: std.Io, cwd: []const u8, out: *std.Ar
         for (names.items) |n| gpa.free(n);
         names.deinit(gpa);
     }
+    var scripts: std.ArrayList([]u8) = .empty;
+    defer {
+        for (scripts.items) |n| gpa.free(n);
+        scripts.deinit(gpa);
+    }
     var it = dir.iterate();
     while (it.next(io) catch null) |e| {
+        if (e.kind == .file and isScript(e.name)) try scripts.append(gpa, try gpa.dupe(u8, e.name));
         if (e.kind != .directory or e.name[0] == '.') continue;
         try names.append(gpa, try gpa.dupe(u8, e.name));
     }
@@ -581,11 +600,16 @@ fn listEntries(gpa: std.mem.Allocator, io: std.Io, cwd: []const u8, out: *std.Ar
     for (names.items) |n| {
         const full = try std.fs.path.join(gpa, &.{ cwd, n });
         const c = countAudio(gpa, io, full);
-        if (c == 0) {
+        if (c == 0 and !hasScript(io, full)) {
             gpa.free(full);
             continue;
         }
         try out.append(gpa, .{ .label = try gpa.dupe(u8, n), .path = full, .kind = .folder, .count = c });
+    }
+    std.mem.sort([]u8, scripts.items, {}, lessThan);
+    for (scripts.items) |n| {
+        const full = try std.fs.path.join(gpa, &.{ cwd, n });
+        try out.append(gpa, .{ .label = try gpa.dupe(u8, n), .path = full, .kind = .party });
     }
 }
 
@@ -603,12 +627,24 @@ fn askSignedOut(ctx: *main.Ctx) !SignedOutChoice {
     return .quit;
 }
 
-fn chooseSource(ctx: *main.Ctx) !?[]u8 {
+fn partyScreen(ctx: *main.Ctx, svc: *services.Services, tty: *term_mod.Term, path: []const u8) !void {
+    try ctx.out.writeAll("\x1b[H\x1b[JParty\r\n\r\nChecking the script...\r\n");
+    try ctx.out.flush();
+    var answer: std.Io.Writer.Allocating = .init(ctx.gpa);
+    defer answer.deinit();
+    try party_screen.submit(ctx, svc, path, &answer.writer);
+    // Keys pressed during the wait must not send the script a second time.
+    while (tty.readKey(0)) |_| {}
+    try ctx.out.writeAll("\x1b[H\x1b[JParty\r\n\r\n");
+    try party_screen.writeRaw(ctx.out, answer.written());
+    try ctx.out.writeAll("\r\npress any key to go back\r\n");
+    try ctx.out.flush();
+    while (tty.readKey(200) == null) {}
+}
+
+fn chooseSource(ctx: *main.Ctx, svc: *services.Services) !?[]u8 {
     const gpa = ctx.gpa;
-    var tty = term_mod.Term.enter() catch {
-        try ctx.err.writeAll("usage: plastiq play [folder|file|mixpla]\n");
-        return error.NoSource;
-    };
+    var tty = term_mod.Term.enter() catch return error.NoSource;
     defer tty.leave();
     const real = try std.Io.Dir.cwd().realPathFileAlloc(ctx.io, ".", gpa);
     var cwd: []u8 = try gpa.dupe(u8, real);
@@ -637,9 +673,11 @@ fn chooseSource(ctx: *main.Ctx) !?[]u8 {
             try ctx.out.writeAll("Choose source\r\n\r\nCloud\r\n");
             for (entries.items, 0..) |e, i| {
                 if (i == 1) try ctx.out.print("\r\nOn this computer: {s}\r\n", .{cwd});
+                if (e.kind == .party and entries.items[i - 1].kind != .party) try ctx.out.writeAll("\r\nParty scripts\r\n");
                 if (i < first or i >= first + rows) continue;
                 try ctx.out.print("{s} {s}", .{ if (i == sel) ">" else " ", e.label });
                 if (e.kind == .here or e.kind == .folder) try ctx.out.print("  ({d})", .{e.count});
+                if (e.kind == .party) try ctx.out.writeAll("  [party]");
                 try ctx.out.writeAll("\r\n");
             }
             try ctx.out.print("\r\n{s}\r\nup/down move, enter open or play, left back, q quit\r\n", .{note});
@@ -683,6 +721,7 @@ fn chooseSource(ctx: *main.Ctx) !?[]u8 {
                                 return try gpa.dupe(u8, e.path.?);
                             }
                         },
+                        .party => try partyScreen(ctx, svc, &tty, e.path.?),
                         .up, .folder => {
                             const np = try gpa.dupe(u8, e.path.?);
                             gpa.free(cwd);
@@ -895,21 +934,27 @@ fn runOnce(ctx: *main.Ctx, args: []const []const u8) !u8 {
     var chosen: ?[]u8 = null;
     defer if (chosen) |c| gpa.free(c);
     if (opts.items.len == 0) {
-        if (sessionAlive(ctx, svc.?)) {
-            chosen = try gpa.dupe(u8, "mixpla:all");
-        } else {
+        var folder_only = false;
+        if (!sessionAlive(ctx, svc.?)) {
             switch (try askSignedOut(ctx)) {
                 .quit => return 0,
-                .folder => chosen = (chooseSource(ctx) catch |e| return if (e == error.NoSource) 2 else e) orelse return 0,
+                .folder => folder_only = true,
                 .sign_in => {
                     const rc = try cmd_auth.login(ctx, &.{});
                     if (rc != 0) return rc;
                     svc.?.destroy();
                     svc = try services.Services.create(ctx);
-                    chosen = try gpa.dupe(u8, "mixpla:all");
                 },
             }
         }
+        chosen = chooseSource(ctx, svc.?) catch |e| switch (e) {
+            // Without a terminal there is nothing to choose with.
+            error.NoSource => if (folder_only) {
+                try ctx.err.writeAll("usage: plastiq play [folder|file|mixpla]\n");
+                return 2;
+            } else try gpa.dupe(u8, "mixpla:all"),
+            else => return e,
+        } orelse return 0;
         const one = try gpa.alloc([]const u8, 1);
         one[0] = chosen.?;
         gpa.free(opts.items);
@@ -1114,7 +1159,7 @@ fn runOnce(ctx: *main.Ctx, args: []const []const u8) !u8 {
                         },
                         'o' => {
                             try ctx.out.writeAll("\r\x1b[J");
-                            const picked = chooseSource(ctx) catch null;
+                            const picked = chooseSource(ctx, svc.?) catch null;
                             if (picked) |src| {
                                 pending_switch = src;
                                 quit = true;

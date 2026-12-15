@@ -3,6 +3,7 @@ const Allocator = std.mem.Allocator;
 const Environ = std.process.Environ;
 
 pub const default_datanest = "https://mixpla.io/datanest";
+pub const default_jesoos = "https://mixpla.online/jesoos";
 pub const default_keycloak = "https://auth.semantyca.com/realms/mixpla/protocol/openid-connect";
 pub const default_client_id = "mixdeck_otp";
 pub const default_user_agent = "Plastiq/1.0.0";
@@ -12,6 +13,7 @@ pub const default_pcm_cache_limit: u64 = 4 << 30;
 
 pub const keys = [_][]const u8{
     "datanest_base",
+    "jesoos_base",
     "keycloak_base",
     "auth_client_id",
     "user_agent",
@@ -22,6 +24,7 @@ pub const keys = [_][]const u8{
 
 pub const Config = struct {
     datanest_base: []const u8 = default_datanest,
+    jesoos_base: []const u8 = default_jesoos,
     keycloak_base: []const u8 = default_keycloak,
     auth_client_id: []const u8 = default_client_id,
     user_agent: []const u8 = default_user_agent,
@@ -44,6 +47,7 @@ pub const Loaded = struct {
 
 const FileConfig = struct {
     datanest_base: ?[]const u8 = null,
+    jesoos_base: ?[]const u8 = null,
     keycloak_base: ?[]const u8 = null,
     auth_client_id: ?[]const u8 = null,
     user_agent: ?[]const u8 = null,
@@ -56,6 +60,7 @@ pub fn parseFile(arena: Allocator, bytes: []const u8) !Config {
     const parsed = try std.json.parseFromSliceLeaky(FileConfig, arena, bytes, .{ .ignore_unknown_fields = true });
     var c = Config{};
     if (parsed.datanest_base) |v| c.datanest_base = v;
+    if (parsed.jesoos_base) |v| c.jesoos_base = v;
     if (parsed.keycloak_base) |v| c.keycloak_base = v;
     if (parsed.auth_client_id) |v| c.auth_client_id = v;
     if (parsed.user_agent) |v| c.user_agent = v;
@@ -73,6 +78,9 @@ fn validate(c: Config) SetError!void {
 pub fn applyEnv(c: *Config, env: *const Environ.Map) void {
     if (env.get("PLASTIQ_DATANEST")) |v| if (v.len > 0) {
         c.datanest_base = v;
+    };
+    if (env.get("PLASTIQ_JESOOS")) |v| if (v.len > 0) {
+        c.jesoos_base = v;
     };
     if (env.get("PLASTIQ_KEYCLOAK")) |v| if (v.len > 0) {
         c.keycloak_base = v;
@@ -97,6 +105,8 @@ pub fn load(gpa: Allocator, io: std.Io, path: []const u8, env: *const Environ.Ma
 pub fn set(a: Allocator, c: *Config, key: []const u8, value: []const u8) (SetError || Allocator.Error)!void {
     if (std.mem.eql(u8, key, "datanest_base")) {
         c.datanest_base = try a.dupe(u8, value);
+    } else if (std.mem.eql(u8, key, "jesoos_base")) {
+        c.jesoos_base = try a.dupe(u8, value);
     } else if (std.mem.eql(u8, key, "keycloak_base")) {
         c.keycloak_base = try a.dupe(u8, value);
     } else if (std.mem.eql(u8, key, "auth_client_id")) {

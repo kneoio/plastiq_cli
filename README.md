@@ -21,10 +21,12 @@ Then run `plastiq` in a terminal.
 
 ```
 plastiq login          sign in once
-plastiq                play your Mixpla songs, mixed
+plastiq                choose your Mixpla songs, a folder or a party
 plastiq play <folder>  play a folder or file
 plastiq help           all commands
 ```
+
+To start a party, describe it in a `.txt` file and pick that file, marked `[party]`, on the "Choose source" screen (`o` while playing). This needs sign-in.
 
 While playing: space pause, n/p skip, left/right seek, up/down volume, s shuffle, r repeat, m mixing, q quit.
 

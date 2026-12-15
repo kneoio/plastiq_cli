@@ -8,6 +8,7 @@ const term = @import("term.zig");
 const cmd_auth = @import("cmd_auth.zig");
 const cmd_library = @import("cmd_library.zig");
 const cmd_misc = @import("cmd_misc.zig");
+const party_screen = @import("party_screen.zig");
 
 pub const Ctx = struct {
     gpa: std.mem.Allocator,
@@ -22,7 +23,7 @@ pub const Ctx = struct {
 const usage =
     \\usage: plastiq [command]
     \\
-    \\  plastiq               play your Mixpla songs, mixed (sign in first)
+    \\  plastiq               choose what to play: your songs, a folder or a party
     \\  plastiq play [path]   play a folder or file; "plastiq play mixpla" for your songs
     \\  plastiq login | logout | whoami
     \\  plastiq library       list your Mixpla songs
@@ -116,4 +117,5 @@ test {
     _ = cmd_auth;
     _ = cmd_library;
     _ = cmd_misc;
+    _ = party_screen;
 }

@@ -13,6 +13,7 @@ pub const auth = @import("auth.zig");
 pub const models = @import("models.zig");
 pub const song_filter = @import("song_filter.zig");
 pub const cloud_api = @import("cloud_api.zig");
+pub const party = @import("party.zig");
 pub const mix_log = @import("mix_log.zig");
 pub const mix_transition = @import("mix_transition.zig");
 pub const mix_chance = @import("mix_chance.zig");
@@ -42,6 +43,7 @@ test {
     _ = models;
     _ = song_filter;
     _ = cloud_api;
+    _ = party;
     _ = mix_log;
     _ = mix_transition;
     _ = mix_chance;
