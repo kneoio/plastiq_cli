@@ -26,7 +26,13 @@ plastiq play <folder>  play a folder or file
 plastiq help           all commands
 ```
 
-To start a party, describe it in a `.txt` file and pick that file, marked `[party]`, on the "Choose source" screen (`o` while playing). This needs sign-in.
+To start a party, pick a preset file, marked `[preset]`, on the "Choose source" screen (`o` while playing). A preset is a `.json` file with the party script's slug and the values of its variables, sent to the server as it is:
+
+```json
+{"scriptSlug": "birthday-party", "variables": {"age": "30", "music_taste": "Upbeat pop and 90s hits"}}
+```
+
+The CLI starts the party and shows its scenes and stream URL. This needs sign-in. Ready-made presets for the current party scripts are in [`presets/`](presets); the `test-*` ones are meant to be refused.
 
 While playing: space pause, n/p skip, left/right seek, up/down volume, s shuffle, r repeat, m mixing, q quit.
 

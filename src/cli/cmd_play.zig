@@ -551,8 +551,9 @@ const Entry = struct {
     count: usize = 0,
 };
 
+/// A party preset: {"scriptSlug": "...", "variables": {...}} in a .json file.
 fn isScript(name: []const u8) bool {
-    return name[0] != '.' and std.ascii.endsWithIgnoreCase(name, ".txt");
+    return name[0] != '.' and std.ascii.endsWithIgnoreCase(name, ".json");
 }
 
 fn hasScript(io: std.Io, path: []const u8) bool {
@@ -628,12 +629,12 @@ fn askSignedOut(ctx: *main.Ctx) !SignedOutChoice {
 }
 
 fn partyScreen(ctx: *main.Ctx, svc: *services.Services, tty: *term_mod.Term, path: []const u8) !void {
-    try ctx.out.writeAll("\x1b[H\x1b[JParty\r\n\r\nChecking the script...\r\n");
+    try ctx.out.writeAll("\x1b[H\x1b[JParty\r\n\r\nStarting the party...\r\n");
     try ctx.out.flush();
     var answer: std.Io.Writer.Allocating = .init(ctx.gpa);
     defer answer.deinit();
     try party_screen.submit(ctx, svc, path, &answer.writer);
-    // Keys pressed during the wait must not send the script a second time.
+    // Keys pressed during the wait must not start the party a second time.
     while (tty.readKey(0)) |_| {}
     try ctx.out.writeAll("\x1b[H\x1b[JParty\r\n\r\n");
     try party_screen.writeRaw(ctx.out, answer.written());
@@ -673,11 +674,11 @@ fn chooseSource(ctx: *main.Ctx, svc: *services.Services) !?[]u8 {
             try ctx.out.writeAll("Choose source\r\n\r\nCloud\r\n");
             for (entries.items, 0..) |e, i| {
                 if (i == 1) try ctx.out.print("\r\nOn this computer: {s}\r\n", .{cwd});
-                if (e.kind == .party and entries.items[i - 1].kind != .party) try ctx.out.writeAll("\r\nParty scripts\r\n");
+                if (e.kind == .party and entries.items[i - 1].kind != .party) try ctx.out.writeAll("\r\nParty presets\r\n");
                 if (i < first or i >= first + rows) continue;
                 try ctx.out.print("{s} {s}", .{ if (i == sel) ">" else " ", e.label });
                 if (e.kind == .here or e.kind == .folder) try ctx.out.print("  ({d})", .{e.count});
-                if (e.kind == .party) try ctx.out.writeAll("  [party]");
+                if (e.kind == .party) try ctx.out.writeAll("  [preset]");
                 try ctx.out.writeAll("\r\n");
             }
             try ctx.out.print("\r\n{s}\r\nup/down move, enter open or play, left back, q quit\r\n", .{note});
