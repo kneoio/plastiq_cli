@@ -549,6 +549,7 @@ const Entry = struct {
     path: ?[]u8,
     kind: enum { cloud, here, up, folder, party },
     count: usize = 0,
+    presets: usize = 0,
 };
 
 /// A party preset: {"scriptSlug": "...", "variables": {...}} in a .json file.
@@ -556,12 +557,15 @@ fn isScript(name: []const u8) bool {
     return name[0] != '.' and std.ascii.endsWithIgnoreCase(name, ".json");
 }
 
-fn hasScript(io: std.Io, path: []const u8) bool {
-    var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return false;
+fn countScripts(io: std.Io, path: []const u8) usize {
+    var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return 0;
     defer dir.close(io);
+    var n: usize = 0;
     var it = dir.iterate();
-    while (it.next(io) catch null) |e| if (e.kind == .file and isScript(e.name)) return true;
-    return false;
+    while (it.next(io) catch null) |e| {
+        if (e.kind == .file and isScript(e.name)) n += 1;
+    }
+    return n;
 }
 
 fn freeEntries(gpa: std.mem.Allocator, list: *std.ArrayList(Entry)) void {
@@ -601,11 +605,12 @@ fn listEntries(gpa: std.mem.Allocator, io: std.Io, cwd: []const u8, out: *std.Ar
     for (names.items) |n| {
         const full = try std.fs.path.join(gpa, &.{ cwd, n });
         const c = countAudio(gpa, io, full);
-        if (c == 0 and !hasScript(io, full)) {
+        const ps = countScripts(io, full);
+        if (c == 0 and ps == 0) {
             gpa.free(full);
             continue;
         }
-        try out.append(gpa, .{ .label = try gpa.dupe(u8, n), .path = full, .kind = .folder, .count = c });
+        try out.append(gpa, .{ .label = try gpa.dupe(u8, n), .path = full, .kind = .folder, .count = c, .presets = ps });
     }
     std.mem.sort([]u8, scripts.items, {}, lessThan);
     for (scripts.items) |n| {
@@ -677,7 +682,13 @@ fn chooseSource(ctx: *main.Ctx, svc: *services.Services) !?[]u8 {
                 if (e.kind == .party and entries.items[i - 1].kind != .party) try ctx.out.writeAll("\r\nParty presets\r\n");
                 if (i < first or i >= first + rows) continue;
                 try ctx.out.print("{s} {s}", .{ if (i == sel) ">" else " ", e.label });
-                if (e.kind == .here or e.kind == .folder) try ctx.out.print("  ({d})", .{e.count});
+                if (e.kind == .here or (e.kind == .folder and e.presets == 0)) {
+                    try ctx.out.print("  ({d})", .{e.count});
+                } else if (e.kind == .folder and e.count == 0) {
+                    try ctx.out.print("  ({d} presets)", .{e.presets});
+                } else if (e.kind == .folder) {
+                    try ctx.out.print("  ({d}, {d} presets)", .{ e.count, e.presets });
+                }
                 if (e.kind == .party) try ctx.out.writeAll("  [preset]");
                 try ctx.out.writeAll("\r\n");
             }
