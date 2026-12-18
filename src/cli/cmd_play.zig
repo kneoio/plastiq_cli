@@ -639,7 +639,7 @@ fn mmss(buf: []u8, ms: i64) []const u8 {
     return std.fmt.bufPrint(buf, "{d}:{d:0>2}", .{ total / 60, total % 60 }) catch "--:--";
 }
 
-fn drawParty(ctx: *main.Ctx, dj: []const u8, tl: ?core.party_timeline.Timeline, seen: []const core.party_timeline.Song) !void {
+fn drawParty(ctx: *main.Ctx, dj: []const u8, tl: ?core.party_timeline.Timeline, seen: []const core.party_timeline.Song, tags: []const core.party_timeline.SeenTag) !void {
     try ctx.out.writeAll("\x1b[H\x1b[JParty");
     if (dj.len > 0) try ctx.out.print("  (DJ {s})", .{dj});
     try ctx.out.writeAll("\r\n\r\n");
@@ -667,6 +667,19 @@ fn drawParty(ctx: *main.Ctx, dj: []const u8, tl: ?core.party_timeline.Timeline, 
                     try party_screen.writeRaw(ctx.out, s.artist);
                 }
                 try ctx.out.print("  {s} / {s}\r\n", .{ mmss(&a, edge - s.start_ms), mmss(&b, s.duration_ms) });
+            }
+        }
+        if (core.party_timeline.tagAt(tags, edge)) |tag| {
+            if (tag.genres.len + tag.labels.len > 0) {
+                try ctx.out.writeAll("Tags  ");
+                for ([2][]const []const u8{ tag.genres, tag.labels }) |list| {
+                    for (list) |g| {
+                        try ctx.out.writeAll(" [");
+                        try party_screen.writeRaw(ctx.out, g);
+                        try ctx.out.writeAll("]");
+                    }
+                }
+                try ctx.out.writeAll("\r\n");
             }
         }
     }
@@ -701,14 +714,19 @@ fn partyScreen(ctx: *main.Ctx, svc: *services.Services, tty: *term_mod.Term, pat
         }
         seen.deinit(ctx.gpa);
     }
+    var tags: std.ArrayList(core.party_timeline.SeenTag) = .empty;
+    defer core.party_timeline.freeTags(ctx.gpa, &tags);
     var polls: usize = 0;
     while (true) {
         if (polls % 15 == 0) {
             var arena = std.heap.ArenaAllocator.init(ctx.gpa);
             defer arena.deinit();
             const tl = party_screen.playlist(ctx, svc, arena.allocator(), live.url);
-            if (tl) |t| try core.party_timeline.remember(ctx.gpa, &seen, t);
-            try drawParty(ctx, live.dj, tl, seen.items);
+            if (tl) |t| {
+                try core.party_timeline.remember(ctx.gpa, &seen, t);
+                try core.party_timeline.rememberTags(ctx.gpa, &tags, t);
+            }
+            try drawParty(ctx, live.dj, tl, seen.items, tags.items);
             try ctx.out.print("\r\nStream: {s}\r\n\r\ns stop the party, any other key to go back (the party keeps running)\r\n", .{live.url});
             try ctx.out.flush();
         }

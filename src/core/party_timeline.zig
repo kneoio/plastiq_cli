@@ -2,6 +2,16 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const json = std.json;
 
+/// The song tag before a song's first chunk.
+pub const Tag = struct {
+    title: []const u8 = "",
+    artist: []const u8 = "",
+    genres: []const []const u8 = &.{},
+    labels: []const []const u8 = &.{},
+    /// When its song starts, on the playlist's clock; 0 until the playlist gives one.
+    at_ms: i64 = 0,
+};
+
 pub const Status = enum { warming_up, running, finished };
 
 pub const Song = struct {
@@ -22,6 +32,7 @@ pub const Timeline = struct {
     /// The end of the last segment: the live edge.
     edge_ms: ?i64 = null,
     songs: []const Song = &.{},
+    tags: []const Tag = &.{},
     /// A playlist without a status comes from an older server: it is running.
     status: Status = .running,
     ended: bool = false,
@@ -122,6 +133,8 @@ pub fn parse(arena: Allocator, body: []const u8) !Timeline {
     var songs: std.ArrayList(Song) = .empty;
     var ids: std.ArrayList([]const u8) = .empty;
     var total_ms: i64 = 0;
+    var tags: std.ArrayList(Tag) = .empty;
+    var offsets: std.ArrayList(i64) = .empty;
     var lines = std.mem.splitScalar(u8, body, '\n');
     while (lines.next()) |raw| {
         const line = std.mem.trim(u8, raw, " \t\r");
@@ -135,6 +148,10 @@ pub fn parse(arena: Allocator, body: []const u8) !Timeline {
             tl.ended = true;
         } else if (std.mem.startsWith(u8, line, "#EXT-X-PROGRAM-DATE-TIME:")) {
             if (tl.first_segment_ms == null) tl.first_segment_ms = parseDate(line["#EXT-X-PROGRAM-DATE-TIME:".len..]);
+        } else if (std.mem.startsWith(u8, line, "#EXT-X-CUSTOM-SONG:")) {
+            const t = json.parseFromSliceLeaky(Tag, arena, line["#EXT-X-CUSTOM-SONG:".len..], .{ .ignore_unknown_fields = true }) catch continue;
+            try tags.append(arena, t);
+            try offsets.append(arena, total_ms);
         } else if (std.mem.startsWith(u8, line, "#EXTINF:")) {
             const rest = line["#EXTINF:".len..];
             const sec = std.fmt.parseFloat(f64, rest[0 .. std.mem.indexOfScalar(u8, rest, ',') orelse rest.len]) catch continue;
@@ -167,8 +184,70 @@ pub fn parse(arena: Allocator, body: []const u8) !Timeline {
         }
     }
     tl.songs = try songs.toOwnedSlice(arena);
-    if (tl.first_segment_ms) |f| tl.edge_ms = f + total_ms;
+    if (tl.first_segment_ms) |f| {
+        tl.edge_ms = f + total_ms;
+        for (tags.items, offsets.items) |*t, o| t.at_ms = f + o;
+    }
+    tl.tags = try tags.toOwnedSlice(arena);
     return tl;
+}
+
+pub const SeenTag = struct {
+    tag: Tag,
+    fn free(self: SeenTag, gpa: Allocator) void {
+        gpa.free(self.tag.title);
+        gpa.free(self.tag.artist);
+        for (self.tag.genres) |g| gpa.free(g);
+        gpa.free(self.tag.genres);
+        for (self.tag.labels) |g| gpa.free(g);
+        gpa.free(self.tag.labels);
+    }
+};
+
+fn dupeAll(gpa: Allocator, list: []const []const u8) ![]const []const u8 {
+    const out = try gpa.alloc([]const u8, list.len);
+    var n: usize = 0;
+    errdefer {
+        for (out[0..n]) |x| gpa.free(x);
+        gpa.free(out);
+    }
+    for (list) |x| {
+        out[n] = try gpa.dupe(u8, x);
+        n += 1;
+    }
+    return out;
+}
+
+pub fn freeTags(gpa: Allocator, seen: *std.ArrayList(SeenTag)) void {
+    for (seen.items) |t| t.free(gpa);
+    seen.deinit(gpa);
+}
+
+/// Tags seen so far stay after they leave the playlist.
+pub fn rememberTags(gpa: Allocator, seen: *std.ArrayList(SeenTag), tl: Timeline) !void {
+    for (tl.tags) |t| {
+        if (t.at_ms == 0) continue;
+        for (seen.items) |k| if (k.tag.at_ms == t.at_ms) break else {} else {
+            const title = try gpa.dupe(u8, t.title);
+            errdefer gpa.free(title);
+            const artist = try gpa.dupe(u8, t.artist);
+            errdefer gpa.free(artist);
+            const genres = try dupeAll(gpa, t.genres);
+            errdefer gpa.free(genres);
+            const labels = try dupeAll(gpa, t.labels);
+            errdefer gpa.free(labels);
+            try seen.append(gpa, .{ .tag = .{ .title = title, .artist = artist, .genres = genres, .labels = labels, .at_ms = t.at_ms } });
+        }
+    }
+}
+
+/// The tag of the song playing at `pos_ms`: the last one that started before it.
+pub fn tagAt(seen: []const SeenTag, pos_ms: i64) ?Tag {
+    var best: ?Tag = null;
+    for (seen) |k| {
+        if (k.tag.at_ms <= pos_ms and (best == null or k.tag.at_ms > best.?.at_ms)) best = k.tag;
+    }
+    return best;
 }
 
 /// Songs seen so far stay after their tag leaves the playlist; `seen` holds them.
@@ -231,8 +310,10 @@ test "a party playlist" {
         \\#EXT-X-DATERANGE:ID="s2",START-DATE="2023-11-14T22:16:20.500Z",DURATION=100,X-TITLE="Two",X-ARTIST="B"
         \\#EXT-X-DATERANGE:ID="s2",START-DATE="2023-11-14T22:16:20.500Z",DURATION=120,X-TITLE="Two",X-ARTIST="B"
         \\#EXT-X-DATERANGE:ID="bad",DURATION=3
+        \\#EXT-X-CUSTOM-SONG:{"title":"Hey, you","artist":"A","slugName":"s","genres":["Rock","Pop"]}
         \\#EXTINF:6.5,
         \\a.ts
+        \\#EXT-X-CUSTOM-SONG:{"title":"Two","labels":["Indie"]}
         \\#EXTINF:6,
         \\b.ts
     ;
@@ -247,6 +328,18 @@ test "a party playlist" {
     try std.testing.expectEqual(t0 + 12_500, tl.edge_ms.?);
     try std.testing.expectEqualStrings("Two", tl.songAt(t0 + 200_000).?.title);
     try std.testing.expect(tl.songAt(t0 + 400_000) == null);
+    try std.testing.expectEqual(@as(usize, 2), tl.tags.len);
+    try std.testing.expectEqualStrings("Pop", tl.tags[0].genres[1]);
+    try std.testing.expectEqual(@as(usize, 0), tl.tags[0].labels.len);
+    try std.testing.expectEqual(t0, tl.tags[0].at_ms);
+    try std.testing.expectEqual(t0 + 6500, tl.tags[1].at_ms);
+    var seen: std.ArrayList(SeenTag) = .empty;
+    defer freeTags(std.testing.allocator, &seen);
+    try rememberTags(std.testing.allocator, &seen, tl);
+    try rememberTags(std.testing.allocator, &seen, tl);
+    try std.testing.expectEqual(@as(usize, 2), seen.items.len);
+    try std.testing.expectEqualStrings("Indie", tagAt(seen.items, t0 + 7000).?.labels[0]);
+    try std.testing.expectEqualStrings("Rock", tagAt(seen.items, t0 + 1000).?.genres[0]);
     try std.testing.expect((try parse(a, "#EXTM3U\n#EXT-X-ENDLIST\n")).ended);
     try std.testing.expect((try parse(a, "#EXTM3U\n")).status == .running);
 }
