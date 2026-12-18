@@ -552,9 +552,10 @@ const Entry = struct {
     presets: usize = 0,
 };
 
-/// A party preset: {"scriptSlug": "...", "variables": {...}} in a .json file.
+/// A party script (.txt, the DJ assesses it) or a preset (.json:
+/// {"scriptSlug": "...", "djId": "...", "variables": {...}}).
 fn isScript(name: []const u8) bool {
-    return name[0] != '.' and std.ascii.endsWithIgnoreCase(name, ".json");
+    return name[0] != '.' and (std.ascii.endsWithIgnoreCase(name, ".json") or party_screen.isScriptFile(name));
 }
 
 fn countScripts(io: std.Io, path: []const u8) usize {
@@ -633,19 +634,102 @@ fn askSignedOut(ctx: *main.Ctx) !SignedOutChoice {
     return .quit;
 }
 
+fn mmss(buf: []u8, ms: i64) []const u8 {
+    const total: u64 = @intCast(@divTrunc(@max(ms, 0), 1000));
+    return std.fmt.bufPrint(buf, "{d}:{d:0>2}", .{ total / 60, total % 60 }) catch "--:--";
+}
+
+fn drawParty(ctx: *main.Ctx, dj: []const u8, tl: ?core.party_timeline.Timeline, seen: []const core.party_timeline.Song) !void {
+    try ctx.out.writeAll("\x1b[H\x1b[JParty");
+    if (dj.len > 0) try ctx.out.print("  (DJ {s})", .{dj});
+    try ctx.out.writeAll("\r\n\r\n");
+    const t = tl orelse {
+        try ctx.out.writeAll("Waiting for the party...\r\n");
+        return;
+    };
+    try ctx.out.print("{s}\r\n", .{switch (t.status) {
+        .warming_up => "Warming up",
+        .running => if (t.ended) "Finished" else "Running",
+        .finished => "Finished",
+    }});
+    var a: [24]u8 = undefined;
+    var b: [24]u8 = undefined;
+    if (t.start_ms != null and t.edge_ms != null) {
+        try ctx.out.print("Party  {s}\r\n", .{mmss(&a, t.edge_ms.? - t.start_ms.?)});
+    }
+    if (t.edge_ms) |edge| {
+        for (seen) |s| {
+            if (edge >= s.start_ms and edge < s.end()) {
+                try ctx.out.print("Song   ", .{});
+                try party_screen.writeRaw(ctx.out, s.title);
+                if (s.artist.len > 0) {
+                    try ctx.out.writeAll(" - ");
+                    try party_screen.writeRaw(ctx.out, s.artist);
+                }
+                try ctx.out.print("  {s} / {s}\r\n", .{ mmss(&a, edge - s.start_ms), mmss(&b, s.duration_ms) });
+            }
+        }
+    }
+}
+
+/// Starts the party in `path`, then shows its status and song from the party
+/// playlist until a key is pressed. `s` also stops the party on the server.
 fn partyScreen(ctx: *main.Ctx, svc: *services.Services, tty: *term_mod.Term, path: []const u8) !void {
     try ctx.out.writeAll("\x1b[H\x1b[JParty\r\n\r\nStarting the party...\r\n");
     try ctx.out.flush();
     var answer: std.Io.Writer.Allocating = .init(ctx.gpa);
     defer answer.deinit();
-    try party_screen.submit(ctx, svc, path, &answer.writer);
+    const running = try party_screen.submit(ctx, svc, path, &answer.writer);
     // Keys pressed during the wait must not start the party a second time.
     while (tty.readKey(0)) |_| {}
-    try ctx.out.writeAll("\x1b[H\x1b[JParty\r\n\r\n");
-    try party_screen.writeRaw(ctx.out, answer.written());
-    try ctx.out.writeAll("\r\npress any key to go back\r\n");
-    try ctx.out.flush();
-    while (tty.readKey(200) == null) {}
+    const live = running orelse {
+        try ctx.out.writeAll("\x1b[H\x1b[JParty\r\n\r\n");
+        try party_screen.writeRaw(ctx.out, answer.written());
+        try ctx.out.writeAll("\r\npress any key to go back\r\n");
+        try ctx.out.flush();
+        while (tty.readKey(200) == null) {}
+        return;
+    };
+    defer ctx.gpa.free(live.url);
+    defer ctx.gpa.free(live.dj);
+
+    var seen: std.ArrayList(core.party_timeline.Song) = .empty;
+    defer {
+        for (seen.items) |s| {
+            ctx.gpa.free(s.title);
+            ctx.gpa.free(s.artist);
+        }
+        seen.deinit(ctx.gpa);
+    }
+    var polls: usize = 0;
+    while (true) {
+        if (polls % 15 == 0) {
+            var arena = std.heap.ArenaAllocator.init(ctx.gpa);
+            defer arena.deinit();
+            const tl = party_screen.playlist(ctx, svc, arena.allocator(), live.url);
+            if (tl) |t| try core.party_timeline.remember(ctx.gpa, &seen, t);
+            try drawParty(ctx, live.dj, tl, seen.items);
+            try ctx.out.print("\r\nStream: {s}\r\n\r\ns stop the party, any other key to go back (the party keeps running)\r\n", .{live.url});
+            try ctx.out.flush();
+        }
+        polls += 1;
+        if (tty.readKey(200)) |k| {
+            switch (k) {
+                .char => |ch| if (ch == 's') {
+                    var res: std.Io.Writer.Allocating = .init(ctx.gpa);
+                    defer res.deinit();
+                    try party_screen.stop(ctx, svc, &res.writer);
+                    try ctx.out.writeAll("\x1b[H\x1b[JParty\r\n\r\n");
+                    try party_screen.writeRaw(ctx.out, res.written());
+                    try ctx.out.writeAll("\r\npress any key to go back\r\n");
+                    try ctx.out.flush();
+                    while (tty.readKey(200) == null) {}
+                    return;
+                } else return,
+                else => return,
+            }
+        }
+    }
 }
 
 fn chooseSource(ctx: *main.Ctx, svc: *services.Services) !?[]u8 {
@@ -689,7 +773,7 @@ fn chooseSource(ctx: *main.Ctx, svc: *services.Services) !?[]u8 {
                 } else if (e.kind == .folder) {
                     try ctx.out.print("  ({d}, {d} presets)", .{ e.count, e.presets });
                 }
-                if (e.kind == .party) try ctx.out.writeAll("  [preset]");
+                if (e.kind == .party) try ctx.out.writeAll(if (party_screen.isScriptFile(e.label)) "  [script]" else "  [preset]");
                 try ctx.out.writeAll("\r\n");
             }
             try ctx.out.print("\r\n{s}\r\nup/down move, enter open or play, left back, q quit\r\n", .{note});

@@ -14,15 +14,45 @@ const max_error = 300;
 /// to the server as they are, without the assess step.
 pub const Preset = struct {
     scriptSlug: []const u8,
+    djId: []const u8 = "",
     variables: json.ArrayHashMap([]const u8) = .{},
 };
 
 pub const Scene = struct { title: []const u8 = "", entries: u32 = 0 };
 
 pub const Started = struct {
+    slug: []const u8 = "",
     status: []const u8 = "",
+    djName: []const u8 = "",
+    djLanguages: []const []const u8 = &.{},
     scenes: []const Scene = &.{},
 };
+
+/// What jesoos thinks of a party script.
+pub const Assessment = struct {
+    verdict: enum { allow, clarify, reject } = .reject,
+    /// In the language of the script; never translated.
+    reason: []const u8 = "",
+    add: []const []const u8 = &.{},
+    remove: []const []const u8 = &.{},
+    stream: ?[]const u8 = null,
+    scriptSlug: ?[]const u8 = null,
+    details: json.ArrayHashMap([]const u8) = .{},
+    category: ?[]const u8 = null,
+    djId: []const u8 = "",
+    djName: []const u8 = "",
+    djLanguages: []const []const u8 = &.{},
+};
+
+/// The body of an assess call, or error.TooLong when the server would refuse it.
+pub fn assessBody(gpa: Allocator, text: []const u8) ![]u8 {
+    const body = try std.fmt.allocPrint(gpa, "{f}", .{json.fmt(.{ .text = text }, .{})});
+    if (body.len > max_body) {
+        gpa.free(body);
+        return error.TooLong;
+    }
+    return body;
+}
 
 pub const Playing = struct { streamUrl: []const u8 = "" };
 
@@ -74,15 +104,41 @@ pub const Api = struct {
             self.error_text = try arena.dupe(u8, r.body[0..@min(r.body.len, max_error)]);
             return error.HttpStatus;
         }
+        if (T == void) return;
         return json.parseFromSliceLeaky(T, arena, r.body, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch
             return error.BadResponse;
     }
 
-    /// Starts the user's party (the server keys it by the token) from a preset.
+    /// Every call can cost a model call: only when the user asks.
+    pub fn assess(self: *Api, arena: Allocator, token: []const u8, text: []const u8) !Assessment {
+        const body = try assessBody(self.gpa, text);
+        defer self.gpa.free(body);
+        return self.call(Assessment, arena, "/party/assess", token, body);
+    }
+
+    /// Ends the user's running party; a 404 means none runs.
+    pub fn stop(self: *Api, arena: Allocator, token: []const u8) !void {
+        self.call(void, arena, "/ots/stop", token, "") catch |e| {
+            if (e == error.HttpStatus and self.status == 404) return;
+            return e;
+        };
+    }
+
+    /// Starts the user's party (the server keys it by the token) and ends the one that ran.
     pub fn start(self: *Api, arena: Allocator, token: []const u8, p: Preset) !Started {
         const body = try startBody(self.gpa, p);
         defer self.gpa.free(body);
         return self.call(Started, arena, "/ots/start", token, body);
+    }
+
+    /// The party's playlist text. The server answers a playlist with 404 and a
+    /// valid body while the party warms up, so the body counts, not the status.
+    pub fn playlist(self: *Api, arena: Allocator, url: []const u8) ![]const u8 {
+        var r = try self.http.send(.{ .url = url, .recv_timeout_s = 10, .max_body = 4 << 20 });
+        defer r.deinit();
+        self.status = r.status;
+        if (!std.mem.startsWith(u8, std.mem.trimStart(u8, r.body, " \r\n"), "#EXTM3U")) return error.HttpStatus;
+        return arena.dupe(u8, r.body);
     }
 
     /// The URL of the user's party stream.
@@ -94,13 +150,19 @@ pub const Api = struct {
 const ts = @import("test_server.zig");
 
 fn handler(_: ?*anyopaque, req: *const ts.Req) ts.Reply {
+    if (std.mem.endsWith(u8, req.target, "/live/p/index.m3u8")) return .{ .status = 404, .body = "#EXTM3U\n#EXT-X-CUSTOM-PARTY:{\"status\":\"warming_up\"}\n" };
     const auth = req.header("authorization") orelse "";
     if (!std.mem.eql(u8, auth, "Bearer t")) return .{ .status = 401 };
+    if (std.mem.endsWith(u8, req.target, "/ots/stop")) return .{ .status = if (std.mem.eql(u8, auth, "Bearer t")) 200 else 404 };
+    if (std.mem.endsWith(u8, req.target, "/party/assess")) {
+        if (std.mem.indexOf(u8, req.body, "spam") != null) return .{ .body = "{\"verdict\":\"reject\",\"category\":\"spam\"}" };
+        return .{ .body = "{\"verdict\":\"allow\",\"scriptSlug\":\"disco\",\"stream\":\"Disco\",\"details\":{\"age\":\"30\"},\"djId\":\"dj1\",\"djName\":\"Gloria\",\"djLanguages\":[\"en\"]}" };
+    }
     if (std.mem.endsWith(u8, req.target, "/ots/play")) return .{ .body = "{\"streamUrl\":\"https://x/live/p/index.m3u8\"}" };
     if (std.mem.indexOf(u8, req.body, "\"scriptSlug\":\"nope\"") != null) {
         return .{ .status = 400, .body = "OTS definition not found: nope" };
     }
-    const want = "{\"scriptSlug\":\"birthday-party\",\"variables\":{\"age\":\"30\",\"music_taste\":\"pop\"}}";
+    const want = "{\"scriptSlug\":\"birthday-party\",\"djId\":\"dj1\",\"variables\":{\"age\":\"30\",\"music_taste\":\"pop\"}}";
     if (!std.mem.eql(u8, req.body, want)) return .{ .status = 400, .body = "Missing required variables: age" };
     return .{ .body = "{\"status\":\"PENDING\",\"scenes\":[{\"sceneId\":\"x\",\"title\":\"Intro\",\"entries\":2}]}" };
 }
@@ -119,18 +181,52 @@ test "start a preset and get its stream" {
     defer arena.deinit();
     const a = arena.allocator();
 
-    const p = try parsePreset(a, "{\"scriptSlug\": \"birthday-party\", \"variables\": {\"age\": \"30\", \"music_taste\": \"pop\"}}");
+    const p = try parsePreset(a, "{\"scriptSlug\": \"birthday-party\", \"djId\": \"dj1\", \"variables\": {\"age\": \"30\", \"music_taste\": \"pop\"}}");
     try std.testing.expectEqualStrings("music_taste", p.variables.map.keys()[1]);
     const started = try api.start(a, "t", p);
     try std.testing.expectEqualStrings("PENDING", started.status);
     try std.testing.expectEqualStrings("Intro", started.scenes[0].title);
     try std.testing.expectEqualStrings("https://x/live/p/index.m3u8", (try api.play(a, "t")).streamUrl);
 
+    const list_url = try std.fmt.allocPrint(a, "{s}/live/p/index.m3u8", .{base});
+    try std.testing.expect(std.mem.indexOf(u8, try api.playlist(a, list_url), "warming_up") != null);
+    try std.testing.expectError(error.HttpStatus, api.playlist(a, base));
+
     try std.testing.expectError(error.HttpStatus, api.start(a, "t", try parsePreset(a, "{\"scriptSlug\":\"nope\"}")));
     try std.testing.expectEqual(@as(u16, 400), api.status);
     try std.testing.expectEqualStrings("OTS definition not found: nope", api.error_text);
     try std.testing.expectError(error.HttpStatus, api.start(a, "x", p));
     try std.testing.expectEqual(@as(u16, 401), api.status);
+}
+
+test "assess a script and stop the party" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const srv = try ts.Server.start(gpa, io, handler, null);
+    defer srv.stop();
+    var h = try http.Client.init(gpa, io, null, "Plastiq/1.0.0");
+    defer h.deinit();
+    const base = try srv.url(gpa, "/jesoos");
+    defer gpa.free(base);
+    var api = Api{ .gpa = gpa, .http = h, .base = base };
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const ok = try api.assess(a, "t", "we \"just\"\nwant to dance");
+    try std.testing.expect(ok.verdict == .allow);
+    try std.testing.expectEqualStrings("disco", ok.scriptSlug.?);
+    try std.testing.expectEqualStrings("dj1", ok.djId);
+    try std.testing.expectEqualStrings("Gloria", ok.djName);
+    try std.testing.expectEqualStrings("30", ok.details.map.get("age").?);
+    const bad = try api.assess(a, "t", "spam");
+    try std.testing.expect(bad.verdict == .reject);
+    try std.testing.expectEqualStrings("spam", bad.category.?);
+    const long = try a.alloc(u8, max_body + 1);
+    @memset(long, 'x');
+    try std.testing.expectError(error.TooLong, api.assess(a, "t", long));
+    try api.stop(a, "t");
+    try api.stop(a, "t");
 }
 
 test "bad presets are refused before sending" {

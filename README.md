@@ -26,13 +26,12 @@ plastiq play <folder>  play a folder or file
 plastiq help           all commands
 ```
 
-To start a party, pick a preset file, marked `[preset]`, on the "Choose source" screen (`o` while playing). A preset is a `.json` file with the party script's slug and the values of its variables, sent to the server as it is:
+To start a party, pick a file on the "Choose source" screen (`o` while playing):
 
-```json
-{"scriptSlug": "birthday-party", "variables": {"age": "30", "music_taste": "Upbeat pop and 90s hits"}}
-```
+- A `.txt` file, marked `[script]`, holds what the party should be, in your words. The DJ assesses it first. If it accepts, the party starts with that DJ; if not, the reason is shown.
+- A `.json` file, marked `[preset]`, is sent to the server as it is, and must name the DJ: `{"scriptSlug": "birthday-party", "djId": "...", "variables": {"age": "30"}}`. Without a `djId` the server refuses it.
 
-The CLI starts the party and shows its scenes and stream URL. This needs sign-in. Ready-made presets for the current party scripts are in [`presets/`](presets); the `test-*` ones are meant to be refused.
+Starting a party ends the one that was running. The party screen shows its status (warming up, running, finished), the party time and the current song, read from the party playlist, and the stream URL. `s` there stops the party on the server. Playing the party stream is not in the CLI yet. Both need sign-in. The files in [`presets/`](presets) have no `djId` yet, so add one before using them; the `test-*` ones are meant to be refused.
 
 While playing: space pause, n/p skip, left/right seek, up/down volume, s shuffle, r repeat, m mixing, q quit.
 
