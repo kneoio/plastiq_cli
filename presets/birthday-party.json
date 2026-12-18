@@ -1,1 +1,11 @@
-{"scriptSlug": "birthday-party-1787594114289", "djId": "6d21164d-969a-42e0-b574-ba44c00ce359", "variables": {"age": "30", "guests": "about 20 friends from work", "venue": "a rooftop bar", "music_taste": "Upbeat pop and 90s hits", "hobbies": "climbing and board games"}}
+{
+  "scriptSlug": "birthday-party-1787594114289",
+  "djId": "6d21164d-969a-42e0-b574-ba44c00ce359",
+  "variables": {
+    "age": "30",
+    "guests": "about 20 friends from work",
+    "venue": "a rooftop bar",
+    "music_taste": "Upbeat pop and 90s hits",
+    "hobbies": "climbing and board games"
+  }
+}

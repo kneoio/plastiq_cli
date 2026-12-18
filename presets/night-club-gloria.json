@@ -1,1 +1,8 @@
-{"scriptSlug": "night-club-1788127408795", "djId": "6d21164d-969a-42e0-b574-ba44c00ce359", "variables": {"clubType": "techno club", "upcomingEvent": "Friday all-night set"}}
+{
+  "scriptSlug": "night-club-1788127408795",
+  "djId": "6d21164d-969a-42e0-b574-ba44c00ce359",
+  "variables": {
+    "clubType": "techno club",
+    "upcomingEvent": "Friday all-night set"
+  }
+}
