@@ -23,6 +23,16 @@ fn printPreset(w: *std.Io.Writer, p: core.party.Preset) !void {
     while (it.next()) |v| try w.print("  {s}: {s}\n", .{ core.party.readableName(&buf, v.key_ptr.*), v.value_ptr.* });
 }
 
+/// The values of a preset as a script for the DJ.
+fn presetText(arena: std.mem.Allocator, p: core.party.Preset) ![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(arena);
+    try out.writer.print("{s}\n", .{std.mem.trim(u8, p.scriptSlug, " \t\r\n")});
+    var it = p.variables.map.iterator();
+    var buf: [64]u8 = undefined;
+    while (it.next()) |v| try out.writer.print("{s}: {s}\n", .{ core.party.readableName(&buf, v.key_ptr.*), v.value_ptr.* });
+    return out.written();
+}
+
 fn printList(w: *std.Io.Writer, title: []const u8, items: []const []const u8) !void {
     if (items.len == 0) return;
     try w.print("{s}:\n", .{title});
@@ -78,8 +88,10 @@ pub fn submit(ctx: *main.Ctx, svc: *services.Services, path: []const u8, w: *std
     var api = core.party.Api{ .gpa = ctx.gpa, .http = svc.http, .base = svc.loaded.effective.jesoos_base };
 
     var dj_name: []const u8 = "";
-    if (as_script) {
-        const a = api.assess(arena, token, text) catch |e| {
+    // A preset without a DJ goes through the DJ check too, with its values as the script.
+    const check_text: ?[]const u8 = if (as_script) text else if (preset.djId.len == 0) try presetText(arena, preset) else null;
+    if (check_text) |script| {
+        const a = api.assess(arena, token, script) catch |e| {
             if (e == error.TooLong) try w.writeAll("The script is too long.\n") else try failed(w, &api, "script");
             return null;
         };
@@ -96,18 +108,18 @@ pub fn submit(ctx: *main.Ctx, svc: *services.Services, path: []const u8, w: *std
                 return null;
             },
         }
-        const slug = a.scriptSlug orelse {
+        const slug = if (as_script) a.scriptSlug orelse {
             try w.writeAll("The DJ accepted the script but named no party to start.\n");
             return null;
-        };
+        } else preset.scriptSlug;
         if (a.djId.len == 0) {
             try w.writeAll("The DJ accepted the script but did not name itself.\n");
             return null;
         }
-        preset = .{ .scriptSlug = slug, .djId = a.djId, .variables = a.details };
+        preset = .{ .scriptSlug = slug, .djId = a.djId, .variables = if (as_script) a.details else preset.variables };
         dj_name = a.djName;
         try w.print("Accepted by the DJ {s}.\n", .{if (a.djName.len > 0) a.djName else a.djId});
-        try printPreset(w, preset);
+        if (as_script) try printPreset(w, preset);
     }
 
     const started = api.start(arena, token, preset) catch {
