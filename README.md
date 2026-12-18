@@ -31,7 +31,7 @@ To start a party, pick a file on the "Choose source" screen (`o` while playing):
 - A `.txt` file, marked `[script]`, holds what the party should be, in your words. The DJ assesses it first. If it accepts, the party starts with that DJ; if not, the reason is shown.
 - A `.json` file, marked `[preset]`, is sent to the server as it is, and must name the DJ: `{"scriptSlug": "birthday-party", "djId": "...", "variables": {"age": "30"}}`. Without a `djId` the server refuses it.
 
-Starting a party ends the one that was running. The party screen shows its status (warming up, running, finished), the party time and the current song, read from the party playlist, and the stream URL. `s` there stops the party on the server. Playing the party stream is not in the CLI yet. Both need sign-in. The files in [`presets/`](presets) have no `djId` yet, so add one before using them; the `test-*` ones are meant to be refused.
+Starting a party ends the one that was running. The party screen shows its status (warming up, running, finished), the party time, the current song and its genres and labels, read from the party playlist, and the stream URL. The party stream plays through `ffmpeg`, which must be installed; space pauses and `s` stops the party on the server. Going back keeps the party running but stops the sound. Both need sign-in. The files in [`presets/`](presets) have no `djId` yet, so add one before using them; the `test-*` ones are meant to be refused.
 
 While playing: space pause, n/p skip, left/right seek, up/down volume, s shuffle, r repeat, m mixing, q quit.
 
