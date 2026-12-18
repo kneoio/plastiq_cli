@@ -25,6 +25,9 @@ pub const PcmSource = struct {
     failed: Atomic(bool) = .init(false),
     queued: bool = false,
     fetch: ?Fetch = null,
+    /// A live stream decoded by ffmpeg; it ends when the stream does or `cancel` is set.
+    live: bool = false,
+    cancel: Atomic(bool) = .init(false),
 
     fn deinit(self: *PcmSource) void {
         if (self.reader) |f| f.close(self.io);
@@ -157,6 +160,15 @@ pub const Store = struct {
 
     /// `fetch` runs on a worker before decoding, to make `in_path` exist.
     pub fn acquireWith(self: *Store, id: []const u8, in_path: []const u8, fetch: ?Fetch) !*PcmSource {
+        return self.acquireImpl(id, in_path, fetch, false);
+    }
+
+    /// A live stream at `url`, decoded by ffmpeg as it arrives. `id` must be new.
+    pub fn acquireLive(self: *Store, id: []const u8, url: []const u8) !*PcmSource {
+        return self.acquireImpl(id, url, null, true);
+    }
+
+    fn acquireImpl(self: *Store, id: []const u8, in_path: []const u8, fetch: ?Fetch, live: bool) !*PcmSource {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         if (self.sources.get(id)) |s| {
@@ -174,6 +186,7 @@ pub const Store = struct {
             .final_path = try std.fs.path.join(self.gpa, &.{ self.dir, name }),
             .part_path = undefined,
             .fetch = fetch,
+            .live = live,
         };
         errdefer self.gpa.free(s.id);
         errdefer self.gpa.free(s.in_path);
@@ -231,6 +244,7 @@ pub const Store = struct {
     }
 
     fn decode(self: *Store, s: *PcmSource) void {
+        if (s.live) return self.decodeLive(s);
         if (s.fetch) |f| f.run(f.ctx) catch return fail(s);
         const path_z = self.gpa.dupeSentinel(u8, s.in_path, 0) catch return fail(s);
         defer self.gpa.free(path_z);
@@ -261,6 +275,36 @@ pub const Store = struct {
         if (off == 0) return fail(s);
         Io.Dir.rename(.cwd(), s.part_path, .cwd(), s.final_path, self.io) catch return fail(s);
         s.total.store(off, .release);
+        s.done.store(true, .release);
+    }
+
+    fn decodeLive(self: *Store, s: *PcmSource) void {
+        const argv = [_][]const u8{
+            "ffmpeg", "-v", "error", "-rw_timeout", "15000000", "-i", s.in_path, "-vn", "-map", "0:a:0",
+            "-af", "aresample=44100", "-ac", "2", "-c:a", "pcm_s16le", "-f", "s16le", "-",
+        };
+        var child = std.process.spawn(self.io, .{ .argv = &argv, .stdin = .ignore, .stdout = .pipe, .stderr = .ignore }) catch return fail(s);
+        defer child.kill(self.io);
+        const out = child.stdout.?;
+        const w = Io.Dir.cwd().openFile(self.io, s.part_path, .{ .mode = .read_write }) catch return fail(s);
+        defer w.close(self.io);
+        var buf: [16384]u8 = undefined;
+        var bytes: u64 = 0;
+        while (true) {
+            self.mutex.lockUncancelable(self.io);
+            const q = self.quit;
+            self.mutex.unlock(self.io);
+            if (q or s.cancel.load(.acquire)) break;
+            var vec = [_][]u8{&buf};
+            const n = out.readStreaming(self.io, &vec) catch break;
+            if (n == 0) break;
+            w.writePositionalAll(self.io, buf[0..n], bytes) catch return fail(s);
+            bytes += n;
+            s.ready.store(bytes / pcm.frame_bytes, .release);
+        }
+        const frames = bytes / pcm.frame_bytes;
+        if (frames == 0) return fail(s);
+        s.total.store(frames, .release);
         s.done.store(true, .release);
     }
 
@@ -307,6 +351,36 @@ fn tmpCache(io: Io, buf: *[64]u8) ![]const u8 {
     var rnd: [6]u8 = undefined;
     io.random(&rnd);
     return std.fmt.bufPrint(buf, "/tmp/pq-test-{x}", .{rnd});
+}
+
+test "a live source grows while ffmpeg decodes it, and ends with the stream" {
+    if (!ffmpegAvailable(std.testing.io)) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var nb: [64]u8 = undefined;
+    const cache = try tmpCache(io, &nb);
+    defer Io.Dir.cwd().deleteTree(io, cache) catch {};
+    const store = try Store.init(gpa, io, cache, 1 << 30);
+    defer store.deinit();
+    const s = try store.acquireLive("live1", "test/fixtures/tone_48000_mono.wav");
+    try waitDone(io, s);
+    try std.testing.expect(!s.hasFailed());
+    const frames = s.totalFrames().?;
+    try std.testing.expect(frames > 66000 and frames < 67000);
+    var out: [8]i16 = undefined;
+    try std.testing.expectEqual(@as(usize, 4), s.readFrames(&out, 1000));
+    const bad = try store.acquireLive("live2", "test/fixtures/not_audio.txt");
+    try waitDone(io, bad);
+    try std.testing.expect(bad.hasFailed());
+}
+
+fn ffmpegAvailable(io: Io) bool {
+    var child = std.process.spawn(io, .{ .argv = &.{ "ffmpeg", "-version" }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return false;
+    const term = child.wait(io) catch return false;
+    return switch (term) {
+        .exited => |code| code == 0,
+        else => false,
+    };
 }
 
 test "decodes every native format to 44.1 kHz stereo" {

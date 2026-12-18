@@ -685,6 +685,84 @@ fn drawParty(ctx: *main.Ctx, dj: []const u8, tl: ?core.party_timeline.Timeline, 
     }
 }
 
+/// The party stream through ffmpeg and the sound device, while the party screen is open.
+const PartyAudio = struct {
+    store: ?*core.pcm_store.Store = null,
+    engine: ?*core.engine.Engine = null,
+    source: ?*core.pcm_store.PcmSource = null,
+    paused: bool = false,
+    problem: []const u8 = "",
+
+    fn start(ctx: *main.Ctx, svc: *services.Services, url: []const u8) PartyAudio {
+        var self = PartyAudio{};
+        self.open(ctx, svc, url) catch |e| {
+            self.problem = switch (e) {
+                error.NoAudioDevice => "No sound: cannot open the audio device.",
+                else => "No sound: the audio could not be started.",
+            };
+            self.close();
+        };
+        return self;
+    }
+
+    fn open(self: *PartyAudio, ctx: *main.Ctx, svc: *services.Services, url: []const u8) !void {
+        if (!ffmpegInstalled(ctx)) {
+            self.problem = "No sound: the party stream needs ffmpeg installed.";
+            return;
+        }
+        self.store = try core.pcm_store.Store.init(ctx.gpa, ctx.io, ctx.dirs.cache, svc.loaded.effective.pcm_cache_limit);
+        self.engine = try core.engine.Engine.init(ctx.gpa, ctx.io);
+        const use_null = if (ctx.env.get("PLASTIQ_AUDIO")) |v| std.mem.eql(u8, v, "null") else false;
+        try self.engine.?.openDevice(use_null);
+        try self.engine.?.startThread();
+        var rnd: [6]u8 = undefined;
+        ctx.io.random(&rnd);
+        var id: [32]u8 = undefined;
+        const name = try std.fmt.bufPrint(&id, "party-{x}", .{rnd});
+        self.source = try self.store.?.acquireLive(name, url);
+        try self.engine.?.playFrom(&.{.{ .source = self.source.?, .tag = 1 }}, true);
+    }
+
+    fn ffmpegInstalled(ctx: *main.Ctx) bool {
+        var child = std.process.spawn(ctx.io, .{ .argv = &.{ "ffmpeg", "-version" }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return false;
+        const term = child.wait(ctx.io) catch return false;
+        return switch (term) {
+            .exited => |code| code == 0,
+            else => false,
+        };
+    }
+
+    fn note(self: *PartyAudio) []const u8 {
+        if (self.problem.len > 0) return self.problem;
+        const e = self.engine orelse return "";
+        if (self.paused) return "Paused";
+        const snap = e.snapshot();
+        if (snap.buffering) return "Buffering...";
+        if (self.source) |s| if (s.hasFailed()) return "No sound: the stream could not be read.";
+        return "Playing";
+    }
+
+    fn togglePause(self: *PartyAudio) void {
+        const e = self.engine orelse return;
+        self.paused = !self.paused;
+        e.setPlaying(!self.paused);
+    }
+
+    fn close(self: *PartyAudio) void {
+        if (self.source) |s| s.cancel.store(true, .release);
+        if (self.engine) |e| e.stop();
+        if (self.store) |st| st.deinit();
+        if (self.engine) |e| e.deinit();
+        self.store = null;
+        self.engine = null;
+        self.source = null;
+    }
+
+    fn stop(self: *PartyAudio) void {
+        self.close();
+    }
+};
+
 /// Starts the party in `path`, then shows its status and song from the party
 /// playlist until a key is pressed. `s` also stops the party on the server.
 fn partyScreen(ctx: *main.Ctx, svc: *services.Services, tty: *term_mod.Term, path: []const u8) !void {
@@ -716,6 +794,9 @@ fn partyScreen(ctx: *main.Ctx, svc: *services.Services, tty: *term_mod.Term, pat
     }
     var tags: std.ArrayList(core.party_timeline.SeenTag) = .empty;
     defer core.party_timeline.freeTags(ctx.gpa, &tags);
+
+    var audio = PartyAudio.start(ctx, svc, live.url);
+    defer audio.stop();
     var polls: usize = 0;
     while (true) {
         if (polls % 15 == 0) {
@@ -727,13 +808,17 @@ fn partyScreen(ctx: *main.Ctx, svc: *services.Services, tty: *term_mod.Term, pat
                 try core.party_timeline.rememberTags(ctx.gpa, &tags, t);
             }
             try drawParty(ctx, live.dj, tl, seen.items, tags.items);
-            try ctx.out.print("\r\nStream: {s}\r\n\r\ns stop the party, any other key to go back (the party keeps running)\r\n", .{live.url});
+            try ctx.out.print("\r\n{s}\r\n", .{audio.note()});
+            try ctx.out.print("\r\nStream: {s}\r\n\r\nspace pause, s stop the party, any other key to go back (the party keeps running)\r\n", .{live.url});
             try ctx.out.flush();
         }
         polls += 1;
         if (tty.readKey(200)) |k| {
             switch (k) {
-                .char => |ch| if (ch == 's') {
+                .char => |ch| if (ch == ' ') {
+                    audio.togglePause();
+                    polls = 0;
+                } else if (ch == 's') {
                     var res: std.Io.Writer.Allocating = .init(ctx.gpa);
                     defer res.deinit();
                     try party_screen.stop(ctx, svc, &res.writer);
