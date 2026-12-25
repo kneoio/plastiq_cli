@@ -5,7 +5,7 @@ const saved_state = @import("saved_state.zig");
 const term_mod = @import("term.zig");
 const services = @import("services.zig");
 const cmd_library = @import("cmd_library.zig");
-const party_screen = @import("party_screen.zig");
+const vibe_screen = @import("vibe_screen.zig");
 const cmd_auth = @import("cmd_auth.zig");
 
 const audio_exts = [_][]const u8{ ".wav", ".mp3", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".wma", ".aif", ".aiff" };
@@ -547,27 +547,9 @@ fn countAudio(gpa: std.mem.Allocator, io: std.Io, path: []const u8) usize {
 const Entry = struct {
     label: []u8,
     path: ?[]u8,
-    kind: enum { cloud, here, up, folder, party },
+    kind: enum { cloud, vibe, here, up, folder },
     count: usize = 0,
-    presets: usize = 0,
 };
-
-/// A party script (.txt, the DJ assesses it) or a preset (.json:
-/// {"scriptSlug": "...", "djId": "...", "variables": {...}}).
-fn isScript(name: []const u8) bool {
-    return name[0] != '.' and (std.ascii.endsWithIgnoreCase(name, ".json") or party_screen.isScriptFile(name));
-}
-
-fn countScripts(io: std.Io, path: []const u8) usize {
-    var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return 0;
-    defer dir.close(io);
-    var n: usize = 0;
-    var it = dir.iterate();
-    while (it.next(io) catch null) |e| {
-        if (e.kind == .file and isScript(e.name)) n += 1;
-    }
-    return n;
-}
 
 fn freeEntries(gpa: std.mem.Allocator, list: *std.ArrayList(Entry)) void {
     for (list.items) |e| {
@@ -579,6 +561,7 @@ fn freeEntries(gpa: std.mem.Allocator, list: *std.ArrayList(Entry)) void {
 
 fn listEntries(gpa: std.mem.Allocator, io: std.Io, cwd: []const u8, out: *std.ArrayList(Entry)) !void {
     try out.append(gpa, .{ .label = try gpa.dupe(u8, "My Cloud"), .path = null, .kind = .cloud });
+    try out.append(gpa, .{ .label = try gpa.dupe(u8, "Vibe"), .path = null, .kind = .vibe });
     const here = countAudio(gpa, io, cwd);
     try out.append(gpa, .{ .label = try gpa.dupe(u8, "Play this folder"), .path = try gpa.dupe(u8, cwd), .kind = .here, .count = here });
     if (std.fs.path.dirname(cwd)) |parent| {
@@ -591,14 +574,8 @@ fn listEntries(gpa: std.mem.Allocator, io: std.Io, cwd: []const u8, out: *std.Ar
         for (names.items) |n| gpa.free(n);
         names.deinit(gpa);
     }
-    var scripts: std.ArrayList([]u8) = .empty;
-    defer {
-        for (scripts.items) |n| gpa.free(n);
-        scripts.deinit(gpa);
-    }
     var it = dir.iterate();
     while (it.next(io) catch null) |e| {
-        if (e.kind == .file and isScript(e.name)) try scripts.append(gpa, try gpa.dupe(u8, e.name));
         if (e.kind != .directory or e.name[0] == '.') continue;
         try names.append(gpa, try gpa.dupe(u8, e.name));
     }
@@ -606,17 +583,11 @@ fn listEntries(gpa: std.mem.Allocator, io: std.Io, cwd: []const u8, out: *std.Ar
     for (names.items) |n| {
         const full = try std.fs.path.join(gpa, &.{ cwd, n });
         const c = countAudio(gpa, io, full);
-        const ps = countScripts(io, full);
-        if (c == 0 and ps == 0) {
+        if (c == 0) {
             gpa.free(full);
             continue;
         }
-        try out.append(gpa, .{ .label = try gpa.dupe(u8, n), .path = full, .kind = .folder, .count = c, .presets = ps });
-    }
-    std.mem.sort([]u8, scripts.items, {}, lessThan);
-    for (scripts.items) |n| {
-        const full = try std.fs.path.join(gpa, &.{ cwd, n });
-        try out.append(gpa, .{ .label = try gpa.dupe(u8, n), .path = full, .kind = .party });
+        try out.append(gpa, .{ .label = try gpa.dupe(u8, n), .path = full, .kind = .folder, .count = c });
     }
 }
 
@@ -632,207 +603,6 @@ fn askSignedOut(ctx: *main.Ctx) !SignedOutChoice {
     if (l.len == 0 or l[0] == '1') return .sign_in;
     if (l[0] == '2') return .folder;
     return .quit;
-}
-
-fn mmss(buf: []u8, ms: i64) []const u8 {
-    const total: u64 = @intCast(@divTrunc(@max(ms, 0), 1000));
-    return std.fmt.bufPrint(buf, "{d}:{d:0>2}", .{ total / 60, total % 60 }) catch "--:--";
-}
-
-fn drawParty(ctx: *main.Ctx, dj: []const u8, tl: ?core.party_timeline.Timeline, seen: []const core.party_timeline.Song, tags: []const core.party_timeline.SeenTag) !void {
-    try ctx.out.writeAll("\x1b[H\x1b[JParty");
-    if (dj.len > 0) try ctx.out.print("  (DJ {s})", .{dj});
-    try ctx.out.writeAll("\r\n\r\n");
-    const t = tl orelse {
-        try ctx.out.writeAll("Waiting for the party...\r\n");
-        return;
-    };
-    try ctx.out.print("{s}\r\n", .{switch (t.status) {
-        .warming_up => "Warming up",
-        .running => if (t.ended) "Finished" else "Running",
-        .finished => "Finished",
-    }});
-    var a: [24]u8 = undefined;
-    var b: [24]u8 = undefined;
-    if (t.start_ms != null and t.edge_ms != null) {
-        try ctx.out.print("Party  {s}\r\n", .{mmss(&a, t.edge_ms.? - t.start_ms.?)});
-    }
-    if (t.edge_ms) |edge| {
-        for (seen) |s| {
-            if (edge >= s.start_ms and edge < s.end()) {
-                try ctx.out.print("Song   ", .{});
-                try party_screen.writeRaw(ctx.out, s.title);
-                if (s.artist.len > 0) {
-                    try ctx.out.writeAll(" - ");
-                    try party_screen.writeRaw(ctx.out, s.artist);
-                }
-                try ctx.out.print("  {s} / {s}\r\n", .{ mmss(&a, edge - s.start_ms), mmss(&b, s.duration_ms) });
-            }
-        }
-        if (core.party_timeline.tagAt(tags, edge)) |tag| {
-            if (tag.genres.len + tag.labels.len > 0) {
-                try ctx.out.writeAll("Tags  ");
-                for ([2][]const []const u8{ tag.genres, tag.labels }) |list| {
-                    for (list) |g| {
-                        try ctx.out.writeAll(" [");
-                        try party_screen.writeRaw(ctx.out, g);
-                        try ctx.out.writeAll("]");
-                    }
-                }
-                try ctx.out.writeAll("\r\n");
-            }
-        }
-    }
-}
-
-/// The party stream through ffmpeg and the sound device, while the party screen is open.
-const PartyAudio = struct {
-    store: ?*core.pcm_store.Store = null,
-    engine: ?*core.engine.Engine = null,
-    source: ?*core.pcm_store.PcmSource = null,
-    paused: bool = false,
-    problem: []const u8 = "",
-
-    fn start(ctx: *main.Ctx, svc: *services.Services, url: []const u8) PartyAudio {
-        var self = PartyAudio{};
-        self.open(ctx, svc, url) catch |e| {
-            self.problem = switch (e) {
-                error.NoAudioDevice => "No sound: cannot open the audio device.",
-                else => "No sound: the audio could not be started.",
-            };
-            self.close();
-        };
-        return self;
-    }
-
-    fn open(self: *PartyAudio, ctx: *main.Ctx, svc: *services.Services, url: []const u8) !void {
-        if (!ffmpegInstalled(ctx)) {
-            self.problem = "No sound: the party stream needs ffmpeg installed.";
-            return;
-        }
-        self.store = try core.pcm_store.Store.init(ctx.gpa, ctx.io, ctx.dirs.cache, svc.loaded.effective.pcm_cache_limit);
-        self.engine = try core.engine.Engine.init(ctx.gpa, ctx.io);
-        const use_null = if (ctx.env.get("PLASTIQ_AUDIO")) |v| std.mem.eql(u8, v, "null") else false;
-        try self.engine.?.openDevice(use_null);
-        try self.engine.?.startThread();
-        var rnd: [6]u8 = undefined;
-        ctx.io.random(&rnd);
-        var id: [32]u8 = undefined;
-        const name = try std.fmt.bufPrint(&id, "party-{x}", .{rnd});
-        self.source = try self.store.?.acquireLive(name, url);
-        try self.engine.?.playFrom(&.{.{ .source = self.source.?, .tag = 1 }}, true);
-    }
-
-    fn ffmpegInstalled(ctx: *main.Ctx) bool {
-        var child = std.process.spawn(ctx.io, .{ .argv = &.{ "ffmpeg", "-version" }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return false;
-        const term = child.wait(ctx.io) catch return false;
-        return switch (term) {
-            .exited => |code| code == 0,
-            else => false,
-        };
-    }
-
-    fn note(self: *PartyAudio) []const u8 {
-        if (self.problem.len > 0) return self.problem;
-        const e = self.engine orelse return "";
-        if (self.paused) return "Paused";
-        const snap = e.snapshot();
-        if (snap.buffering) return "Buffering...";
-        if (self.source) |s| if (s.hasFailed()) return "No sound: the stream could not be read.";
-        return "Playing";
-    }
-
-    fn togglePause(self: *PartyAudio) void {
-        const e = self.engine orelse return;
-        self.paused = !self.paused;
-        e.setPlaying(!self.paused);
-    }
-
-    fn close(self: *PartyAudio) void {
-        if (self.source) |s| s.cancel.store(true, .release);
-        if (self.engine) |e| e.stop();
-        if (self.store) |st| st.deinit();
-        if (self.engine) |e| e.deinit();
-        self.store = null;
-        self.engine = null;
-        self.source = null;
-    }
-
-    fn stop(self: *PartyAudio) void {
-        self.close();
-    }
-};
-
-/// Starts the party in `path`, then shows its status and song from the party
-/// playlist until a key is pressed. `s` also stops the party on the server.
-fn partyScreen(ctx: *main.Ctx, svc: *services.Services, tty: *term_mod.Term, path: []const u8) !void {
-    try ctx.out.writeAll("\x1b[H\x1b[JParty\r\n\r\nStarting the party...\r\n");
-    try ctx.out.flush();
-    var answer: std.Io.Writer.Allocating = .init(ctx.gpa);
-    defer answer.deinit();
-    const running = try party_screen.submit(ctx, svc, path, &answer.writer);
-    // Keys pressed during the wait must not start the party a second time.
-    while (tty.readKey(0)) |_| {}
-    const live = running orelse {
-        try ctx.out.writeAll("\x1b[H\x1b[JParty\r\n\r\n");
-        try party_screen.writeRaw(ctx.out, answer.written());
-        try ctx.out.writeAll("\r\npress any key to go back\r\n");
-        try ctx.out.flush();
-        while (tty.readKey(200) == null) {}
-        return;
-    };
-    defer ctx.gpa.free(live.url);
-    defer ctx.gpa.free(live.dj);
-
-    var seen: std.ArrayList(core.party_timeline.Song) = .empty;
-    defer {
-        for (seen.items) |s| {
-            ctx.gpa.free(s.title);
-            ctx.gpa.free(s.artist);
-        }
-        seen.deinit(ctx.gpa);
-    }
-    var tags: std.ArrayList(core.party_timeline.SeenTag) = .empty;
-    defer core.party_timeline.freeTags(ctx.gpa, &tags);
-
-    var audio = PartyAudio.start(ctx, svc, live.url);
-    defer audio.stop();
-    var polls: usize = 0;
-    while (true) {
-        if (polls % 15 == 0) {
-            var arena = std.heap.ArenaAllocator.init(ctx.gpa);
-            defer arena.deinit();
-            const tl = party_screen.playlist(ctx, svc, arena.allocator(), live.url);
-            if (tl) |t| {
-                try core.party_timeline.remember(ctx.gpa, &seen, t);
-                try core.party_timeline.rememberTags(ctx.gpa, &tags, t);
-            }
-            try drawParty(ctx, live.dj, tl, seen.items, tags.items);
-            try ctx.out.print("\r\n{s}\r\n", .{audio.note()});
-            try ctx.out.print("\r\nStream: {s}\r\n\r\nspace pause, s stop the party, any other key to go back (the party keeps running)\r\n", .{live.url});
-            try ctx.out.flush();
-        }
-        polls += 1;
-        if (tty.readKey(200)) |k| {
-            switch (k) {
-                .char => |ch| if (ch == ' ') {
-                    audio.togglePause();
-                    polls = 0;
-                } else if (ch == 's') {
-                    var res: std.Io.Writer.Allocating = .init(ctx.gpa);
-                    defer res.deinit();
-                    try party_screen.stop(ctx, svc, &res.writer);
-                    try ctx.out.writeAll("\x1b[H\x1b[JParty\r\n\r\n");
-                    try party_screen.writeRaw(ctx.out, res.written());
-                    try ctx.out.writeAll("\r\npress any key to go back\r\n");
-                    try ctx.out.flush();
-                    while (tty.readKey(200) == null) {}
-                    return;
-                } else return,
-                else => return,
-            }
-        }
-    }
 }
 
 fn chooseSource(ctx: *main.Ctx, svc: *services.Services) !?[]u8 {
@@ -865,18 +635,10 @@ fn chooseSource(ctx: *main.Ctx, svc: *services.Services) !?[]u8 {
             try ctx.out.writeAll("\x1b[H\x1b[J");
             try ctx.out.writeAll("Choose source\r\n\r\nCloud\r\n");
             for (entries.items, 0..) |e, i| {
-                if (i == 1) try ctx.out.print("\r\nOn this computer: {s}\r\n", .{cwd});
-                if (e.kind == .party and entries.items[i - 1].kind != .party) try ctx.out.writeAll("\r\nParty presets\r\n");
+                if (i == 2) try ctx.out.print("\r\nOn this computer: {s}\r\n", .{cwd});
                 if (i < first or i >= first + rows) continue;
                 try ctx.out.print("{s} {s}", .{ if (i == sel) ">" else " ", e.label });
-                if (e.kind == .here or (e.kind == .folder and e.presets == 0)) {
-                    try ctx.out.print("  ({d})", .{e.count});
-                } else if (e.kind == .folder and e.count == 0) {
-                    try ctx.out.print("  ({d} presets)", .{e.presets});
-                } else if (e.kind == .folder) {
-                    try ctx.out.print("  ({d}, {d} presets)", .{ e.count, e.presets });
-                }
-                if (e.kind == .party) try ctx.out.writeAll(if (party_screen.isScriptFile(e.label)) "  [script]" else "  [preset]");
+                if (e.kind == .here or e.kind == .folder) try ctx.out.print("  ({d})", .{e.count});
                 try ctx.out.writeAll("\r\n");
             }
             try ctx.out.print("\r\n{s}\r\nup/down move, enter open or play, left back, q quit\r\n", .{note});
@@ -894,7 +656,7 @@ fn chooseSource(ctx: *main.Ctx, svc: *services.Services) !?[]u8 {
                 const np = try gpa.dupe(u8, parent);
                 gpa.free(cwd);
                 cwd = np;
-                sel = 1;
+                sel = 2;
                 rescan = true;
             },
             .char => |ch| switch (ch) {
@@ -905,7 +667,7 @@ fn chooseSource(ctx: *main.Ctx, svc: *services.Services) !?[]u8 {
                     const np = try gpa.dupe(u8, parent);
                     gpa.free(cwd);
                     cwd = np;
-                    sel = 1;
+                    sel = 2;
                     rescan = true;
                 },
                 '\r', '\n' => {
@@ -920,12 +682,18 @@ fn chooseSource(ctx: *main.Ctx, svc: *services.Services) !?[]u8 {
                                 return try gpa.dupe(u8, e.path.?);
                             }
                         },
-                        .party => try partyScreen(ctx, svc, &tty, e.path.?),
+                        .vibe => {
+                            try ctx.out.writeAll("\x1b[H\x1b[J");
+                            try ctx.out.flush();
+                            tty.leave();
+                            if (try vibe_screen.run(ctx, svc)) return null;
+                            tty = term_mod.Term.enter() catch return error.NoSource;
+                        },
                         .up, .folder => {
                             const np = try gpa.dupe(u8, e.path.?);
                             gpa.free(cwd);
                             cwd = np;
-                            sel = 1;
+                            sel = 2;
                             rescan = true;
                         },
                     }

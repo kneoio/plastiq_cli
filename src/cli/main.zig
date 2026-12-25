@@ -8,7 +8,7 @@ const term = @import("term.zig");
 const cmd_auth = @import("cmd_auth.zig");
 const cmd_library = @import("cmd_library.zig");
 const cmd_misc = @import("cmd_misc.zig");
-const party_screen = @import("party_screen.zig");
+const vibe_screen = @import("vibe_screen.zig");
 
 pub const Ctx = struct {
     gpa: std.mem.Allocator,
@@ -117,5 +117,5 @@ test {
     _ = cmd_auth;
     _ = cmd_library;
     _ = cmd_misc;
-    _ = party_screen;
+    _ = vibe_screen;
 }

@@ -3,6 +3,7 @@
     .version = "0.1.22",
     .dependencies = .{
         .opus = .{ .path = "third_party/opus" },
+        .uucode = .{ .path = "third_party/uucode" },
         .ogg = .{ .path = "third_party/ogg" },
         .opusfile = .{ .path = "third_party/opusfile" },
         .opusenc = .{ .path = "third_party/opusenc" },

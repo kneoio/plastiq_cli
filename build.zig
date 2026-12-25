@@ -113,13 +113,25 @@ pub fn build(b: *std.Build) void {
         else => {},
     }
 
+    const uucode = b.dependency("uucode", .{
+        .target = target,
+        .optimize = c_optimize,
+        .fields = @as([]const []const u8, &.{ "east_asian_width", "grapheme_break", "general_category", "is_emoji_presentation" }),
+    });
+    const vaxis = b.createModule(.{
+        .root_source_file = b.path("third_party/vaxis/src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "uucode", .module = uucode.module("uucode") }},
+    });
+
     const exe = b.addExecutable(.{
         .name = "plastiq",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/cli/main.zig"),
             .target = target,
             .optimize = optimize,
-            .imports = &.{.{ .name = "plastiq_core", .module = core }},
+            .imports = &.{ .{ .name = "plastiq_core", .module = core }, .{ .name = "vaxis", .module = vaxis } },
         }),
     });
     b.installArtifact(exe);

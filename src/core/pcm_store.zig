@@ -285,6 +285,14 @@ pub const Store = struct {
         };
         var child = std.process.spawn(self.io, .{ .argv = &argv, .stdin = .ignore, .stdout = .pipe, .stderr = .ignore }) catch return fail(s);
         defer child.kill(self.io);
+        // A held or finished stream sends nothing, so the read below is ended
+        // by stopping ffmpeg from another thread.
+        var over = Atomic(bool).init(false);
+        const watcher = std.Thread.spawn(.{}, endOnCancel, .{ self, s, child.id.?, &over }) catch return fail(s);
+        defer {
+            over.store(true, .release);
+            watcher.join();
+        }
         const out = child.stdout.?;
         const w = Io.Dir.cwd().openFile(self.io, s.part_path, .{ .mode = .read_write }) catch return fail(s);
         defer w.close(self.io);
@@ -307,6 +315,23 @@ pub const Store = struct {
         s.total.store(frames, .release);
         s.done.store(true, .release);
     }
+
+    fn endOnCancel(self: *Store, s: *PcmSource, id: std.process.Child.Id, over: *Atomic(bool)) void {
+        while (!over.load(.acquire)) {
+            self.mutex.lockUncancelable(self.io);
+            const q = self.quit;
+            self.mutex.unlock(self.io);
+            if (q or s.cancel.load(.acquire)) {
+                if (@import("builtin").os.tag == .windows) {
+                    _ = TerminateProcess(id, 1);
+                } else std.posix.kill(id, .KILL) catch {};
+                return;
+            }
+            self.io.sleep(.fromMilliseconds(20), .awake) catch {};
+        }
+    }
+
+    extern "kernel32" fn TerminateProcess(process: std.os.windows.HANDLE, code: u32) callconv(.winapi) i32;
 
     fn decodeWithFfmpeg(self: *Store, s: *PcmSource) void {
         const argv = [_][]const u8{
@@ -381,6 +406,28 @@ fn ffmpegAvailable(io: Io) bool {
         .exited => |code| code == 0,
         else => false,
     };
+}
+
+test "cancel ends a live source that sends nothing" {
+    if (!ffmpegAvailable(std.testing.io)) return error.SkipZigTest;
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var nb: [64]u8 = undefined;
+    const cache = try tmpCache(io, &nb);
+    defer Io.Dir.cwd().deleteTree(io, cache) catch {};
+    const store = try Store.init(gpa, io, cache, 1 << 30);
+    defer store.deinit();
+    // Nothing ever answers on this port's queue, so ffmpeg waits.
+    const addr = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+    var listener = try addr.listen(io, .{ .reuse_address = true });
+    defer listener.deinit(io);
+    var url: [64]u8 = undefined;
+    const s = try store.acquireLive("quiet", try std.fmt.bufPrint(&url, "http://127.0.0.1:{d}/a.m3u8", .{listener.socket.address.getPort()}));
+    try io.sleep(.fromMilliseconds(200), .awake);
+    s.cancel.store(true, .release);
+    try waitDone(io, s);
+    try std.testing.expect(s.hasFailed());
 }
 
 test "decodes every native format to 44.1 kHz stereo" {

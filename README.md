@@ -21,19 +21,18 @@ Then run `plastiq` in a terminal.
 
 ```
 plastiq login          sign in once
-plastiq                choose your Mixpla songs, a folder or a party
+plastiq                choose your Mixpla songs, a folder or a vibe
 plastiq play <folder>  play a folder or file
 plastiq help           all commands
 ```
 
-To start a party, pick a file on the "Choose source" screen (`o` while playing):
+## Vibe
 
-- A `.txt` file, marked `[script]`, holds what the party should be, in your words. The DJ assesses it first. If it accepts, the party starts with that DJ; if not, the reason is shown.
-- A `.json` file, marked `[preset]`, holds the party script's slug and its values: `{"scriptSlug": "birthday-party", "djId": "...", "variables": {"age": "30"}}`. With a `djId` it is sent as it is. Without one, the DJ checks the values first and the party starts with that DJ.
+Pick "Vibe" on the "Choose source" screen (`o` while playing). Describe the mood, the music and the moments; the DJ answers with what to add, or with the vibe it found: who the DJ is, whether it is public or personal, its length, music and fields, which you can change before starting. "DJ calls you" is the name the DJ uses for you. Started vibes are saved and start again with one enter (`ctrl+d` removes one). This needs sign-in.
 
-Starting a party ends the one that was running. The party screen shows its status (warming up, running, finished), the party time, the current song and its genres and labels, read from the party playlist, and the stream URL. The party stream plays through `ffmpeg`, which must be installed; space pauses and `s` stops the party on the server. Going back keeps the party running but stops the sound. Both need sign-in. The files in [`presets/`](presets) use the English DJ Veenuo; the `test-*` ones have no `djId` and are meant to be refused.
+While the vibe runs the screen shows its status, the song with its genres, and your chat with the DJ: ask for the agenda or for changes there. `ctrl+p` pauses and resumes the vibe on the server, `ctrl+s` stops it for good, `pgup`/`pgdn` scroll the chat, `esc` leaves it running without sound. The sound needs `ffmpeg`.
 
-While playing: space pause, n/p skip, left/right seek, up/down volume, s shuffle, r repeat, m mixing, q quit.
+While playing music: space pause, n/p skip, left/right seek, up/down volume, s shuffle, r repeat, m mixing, q quit.
 
 ## Build
 
