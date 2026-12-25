@@ -26,6 +26,8 @@ const playlist_ticks = 60;
 /// Ticks between asking the server whether a held vibe still lives.
 const alive_ticks = 600;
 
+const licence_note = "Playing in a public place? You may need a music licence.";
+
 const bold: vaxis.Style = .{ .bold = true };
 const dim: vaxis.Style = .{ .dim = true };
 const marked: vaxis.Style = .{ .reverse = true };
@@ -567,6 +569,7 @@ const Screen = struct {
         var facts: std.ArrayList([]const u8) = .empty;
         try facts.append(arena, try std.fmt.allocPrint(arena, "Accepted by DJ {s}", .{found.djName}));
         try facts.append(arena, if (found.public) "Public" else "Personal");
+        if (found.public) try facts.append(arena, licence_note);
         if (found.stream.len > 0) try facts.append(arena, try std.fmt.allocPrint(arena, "Vibe detected: {s}", .{found.stream}));
         if (found.durationMinutes) |m| try facts.append(arena, try std.fmt.allocPrint(arena, "Length: {d} min", .{m}));
         if (found.music) |m| try musicLines(arena, m, &facts);
@@ -730,6 +733,7 @@ const Screen = struct {
                     run_.dj,
                     if (run_.public) |p| (if (p) "  Public" else "  Personal") else "",
                 }), bold);
+                if (run_.public orelse false) row = try self.put(win, row, licence_note, dim);
                 const status: []const u8 = if (paused) "Your vibe is paused" else if (timeline) |t| switch (t.status) {
                     .warming_up => "Your vibe is warming up",
                     .running => if (t.ended) "Your vibe is over" else "Your vibe is on",
