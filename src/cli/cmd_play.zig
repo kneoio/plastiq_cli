@@ -532,14 +532,38 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
     try ctx.out.flush();
 }
 
-fn countAudio(gpa: std.mem.Allocator, io: std.Io, path: []const u8) usize {
+/// Tells the user the folder scan is busy, so a big folder does not look stuck.
+const Scan = struct {
+    io: std.Io,
+    out: *std.Io.Writer,
+    shown: std.Io.Timestamp,
+    frame: usize = 0,
+    found: usize = 0,
+    /// Off while subfolders are counted again, so the number never goes back.
+    counting: bool = true,
+
+    fn tick(self: *Scan) void {
+        const now = std.Io.Clock.awake.now(self.io);
+        if (self.shown.durationTo(now).toMilliseconds() < 100) return;
+        self.shown = now;
+        self.frame += 1;
+        self.out.print("\r\x1b[K{s} Looking for music... {d} found", .{ spin_frames[self.frame % spin_frames.len], self.found }) catch {};
+        self.out.flush() catch {};
+    }
+};
+
+fn countAudio(gpa: std.mem.Allocator, io: std.Io, path: []const u8, scan: *Scan) usize {
     var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return 0;
     defer dir.close(io);
     var walker = dir.walk(gpa) catch return 0;
     defer walker.deinit();
     var n: usize = 0;
     while (walker.next(io) catch null) |e| {
-        if (e.kind == .file and isAudio(e.basename)) n += 1;
+        if (e.kind == .file and isAudio(e.basename)) {
+            n += 1;
+            if (scan.counting) scan.found += 1;
+        }
+        scan.tick();
     }
     return n;
 }
@@ -559,10 +583,14 @@ fn freeEntries(gpa: std.mem.Allocator, list: *std.ArrayList(Entry)) void {
     list.clearRetainingCapacity();
 }
 
-fn listEntries(gpa: std.mem.Allocator, io: std.Io, cwd: []const u8, out: *std.ArrayList(Entry)) !void {
+fn listEntries(gpa: std.mem.Allocator, io: std.Io, cwd: []const u8, out: *std.ArrayList(Entry), screen: *std.Io.Writer) !void {
+    try screen.print("\x1b[H\x1b[JChoose source\r\n\r\nOn this computer: {s}\r\n", .{cwd});
+    try screen.writeAll("Looking for music...");
+    try screen.flush();
+    var scan = Scan{ .io = io, .out = screen, .shown = std.Io.Clock.awake.now(io) };
     try out.append(gpa, .{ .label = try gpa.dupe(u8, "My Cloud"), .path = null, .kind = .cloud });
     try out.append(gpa, .{ .label = try gpa.dupe(u8, "Vibe"), .path = null, .kind = .vibe });
-    const here = countAudio(gpa, io, cwd);
+    const here = countAudio(gpa, io, cwd, &scan);
     try out.append(gpa, .{ .label = try gpa.dupe(u8, "Play this folder"), .path = try gpa.dupe(u8, cwd), .kind = .here, .count = here });
     if (std.fs.path.dirname(cwd)) |parent| {
         try out.append(gpa, .{ .label = try gpa.dupe(u8, ".."), .path = try gpa.dupe(u8, parent), .kind = .up });
@@ -580,9 +608,10 @@ fn listEntries(gpa: std.mem.Allocator, io: std.Io, cwd: []const u8, out: *std.Ar
         try names.append(gpa, try gpa.dupe(u8, e.name));
     }
     std.mem.sort([]u8, names.items, {}, lessThan);
+    scan.counting = false;
     for (names.items) |n| {
         const full = try std.fs.path.join(gpa, &.{ cwd, n });
-        const c = countAudio(gpa, io, full);
+        const c = countAudio(gpa, io, full, &scan);
         if (c == 0) {
             gpa.free(full);
             continue;
@@ -625,7 +654,7 @@ fn chooseSource(ctx: *main.Ctx, svc: *services.Services) !?[]u8 {
     while (true) {
         if (rescan) {
             freeEntries(gpa, &entries);
-            try listEntries(gpa, ctx.io, cwd, &entries);
+            try listEntries(gpa, ctx.io, cwd, &entries, ctx.out);
             rescan = false;
             redraw = true;
         }
