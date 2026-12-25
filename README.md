@@ -30,7 +30,7 @@ plastiq help           all commands
 
 Pick "Vibe" on the "Choose source" screen (`o` while playing). Describe the mood, the music and the moments; the DJ answers with what to add, or with the vibe it found: who the DJ is, whether it is public or personal, its length, music and fields, which you can change before starting. "DJ calls you" is the name the DJ uses for you. Started vibes are saved and start again with one enter (`ctrl+d` removes one). This needs sign-in.
 
-While the vibe runs the screen shows its status, the song with its genres, and your chat with the DJ: ask for the agenda or for changes there. `ctrl+p` pauses and resumes the vibe on the server, `ctrl+s` stops it for good, `pgup`/`pgdn` scroll the chat, `esc` leaves it running without sound. The sound needs `ffmpeg`.
+While the vibe runs the screen shows its status, the song with its genres, and your chat with the DJ: ask for the agenda or for changes there. `ctrl+p` pauses and resumes the vibe on the server, `ctrl+s` stops it for good, `pgup`/`pgdn` scroll the chat, `esc` leaves it running without sound. The sound needs `ffmpeg`; on Windows `ctrl+f` installs it with winget when it is missing.
 
 While playing music: space pause, n/p skip, left/right seek, up/down volume, s shuffle, r repeat, m mixing, q quit.
 

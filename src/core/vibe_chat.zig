@@ -19,6 +19,9 @@ pub const Log = struct {
     busy: ?[]u8 = null,
     /// The id of the reply that is arriving in pieces.
     streaming: ?[]u8 = null,
+    /// That reply was interrupted: more pieces start a new one, but the
+    /// finished message still replaces it.
+    interrupted: bool = false,
     /// The server has no running party any more.
     no_party: bool = false,
 
@@ -46,6 +49,7 @@ pub const Log = struct {
     fn endStream(self: *Log) void {
         if (self.streaming) |s| self.gpa.free(s);
         self.streaming = null;
+        self.interrupted = false;
     }
 
     fn find(self: *Log, id: []const u8) ?usize {
@@ -114,6 +118,7 @@ pub const Log = struct {
             try self.append(d.id, d.who(), d.content);
         } else if (eql(u8, e.type, "CHUNK")) {
             const piece = e.content orelse "";
+            if (self.interrupted) self.endStream();
             if (self.streaming) |s| {
                 if (self.find(s)) |i| {
                     const old = self.messages.items[i].text;
@@ -126,10 +131,10 @@ pub const Log = struct {
             self.streaming = try self.gpa.dupe(u8, e.id);
             try self.append(e.id, .dj, piece);
         } else if (eql(u8, e.type, "PROCESSING")) {
-            self.endStream();
+            self.interrupted = self.streaming != null;
             try self.setBusy(e.status orelse "Processing...");
         } else if (eql(u8, e.type, "ERROR")) {
-            self.endStream();
+            self.interrupted = self.streaming != null;
             try self.setBusy(null);
             const why = e.content orelse e.message orelse e.@"error" orelse text;
             if (eql(u8, why, "No running party")) self.no_party = true;
@@ -162,6 +167,10 @@ test "history, streamed reply, errors" {
     try std.testing.expectEqual(@as(usize, 3), log.messages.items.len);
     try std.testing.expectEqualStrings("Next: disco.", log.messages.items[2].text);
     try std.testing.expect(log.busy == null);
+    try log.apply("{\"type\":\"CHUNK\",\"id\":\"d\",\"content\":\"Done\"}");
+    try log.apply("{\"type\":\"PROCESSING\",\"status\":\"Thinking\"}");
+    try log.apply("{\"type\":\"message\",\"data\":{\"id\":\"4\",\"type\":\"BOT\",\"content\":\"Done.\"}}");
+    try std.testing.expectEqual(@as(usize, 4), log.messages.items.len);
     try log.apply("not json");
     try log.apply("{\"type\":\"ERROR\",\"content\":\"No running party\"}");
     try std.testing.expect(log.no_party);

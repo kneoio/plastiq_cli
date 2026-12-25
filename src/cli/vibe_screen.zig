@@ -1,5 +1,6 @@
 //! The Vibe screen: tell the DJ a wish, start the vibe, hear it and chat.
 const std = @import("std");
+const builtin = @import("builtin");
 const vaxis = @import("vaxis");
 const core = @import("plastiq_core");
 const main = @import("main.zig");
@@ -92,14 +93,21 @@ const Audio = struct {
     engine: ?*core.engine.Engine = null,
     source: ?*core.pcm_store.PcmSource = null,
     problem: []const u8 = "",
+    no_ffmpeg: bool = false,
+    gpa: std.mem.Allocator = undefined,
+    ffmpeg: []const u8 = "",
 
     fn start(ctx: *main.Ctx, svc: *services.Services, url: []const u8) Audio {
         var self = Audio{};
         self.open(ctx, svc, url) catch |e| {
             self.close();
+            self.no_ffmpeg = e == error.NoFfmpeg;
             self.problem = switch (e) {
                 error.NoAudioDevice => "No sound: cannot open the audio device.",
-                error.NoFfmpeg => "No sound: the vibe needs ffmpeg installed.",
+                error.NoFfmpeg => if (builtin.os.tag == .windows)
+                    "No sound: ffmpeg is missing, ctrl+f installs it."
+                else
+                    "No sound: the vibe needs ffmpeg installed.",
                 else => "No sound: the audio could not be started.",
             };
         };
@@ -107,8 +115,12 @@ const Audio = struct {
     }
 
     fn open(self: *Audio, ctx: *main.Ctx, svc: *services.Services, url: []const u8) !void {
-        if (!ffmpegInstalled(ctx)) return error.NoFfmpeg;
+        var found: [std.fs.max_path_bytes]u8 = undefined;
+        const ffmpeg = findFfmpeg(ctx, &found) orelse return error.NoFfmpeg;
         self.store = try core.pcm_store.Store.init(ctx.gpa, ctx.io, ctx.dirs.cache, svc.loaded.effective.pcm_cache_limit);
+        self.gpa = ctx.gpa;
+        self.ffmpeg = try ctx.gpa.dupe(u8, ffmpeg);
+        self.store.?.ffmpeg = self.ffmpeg;
         self.engine = try core.engine.Engine.init(ctx.gpa, ctx.io);
         const use_null = if (ctx.env.get("PLASTIQ_AUDIO")) |v| std.mem.eql(u8, v, "null") else false;
         try self.engine.?.openDevice(use_null);
@@ -121,8 +133,17 @@ const Audio = struct {
         try self.engine.?.playFrom(&.{.{ .source = self.source.?, .tag = 1 }}, true);
     }
 
-    fn ffmpegInstalled(ctx: *main.Ctx) bool {
-        var child = std.process.spawn(ctx.io, .{ .argv = &.{ "ffmpeg", "-version" }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return false;
+    /// On PATH, or where winget puts it, which an already open terminal does not see.
+    fn findFfmpeg(ctx: *main.Ctx, buf: []u8) ?[]const u8 {
+        if (runs(ctx, "ffmpeg")) return "ffmpeg";
+        if (builtin.os.tag != .windows) return null;
+        const local = ctx.env.get("LOCALAPPDATA") orelse return null;
+        const path = std.fmt.bufPrint(buf, "{s}\\Microsoft\\WinGet\\Links\\ffmpeg.exe", .{local}) catch return null;
+        return if (runs(ctx, path)) path else null;
+    }
+
+    fn runs(ctx: *main.Ctx, ffmpeg: []const u8) bool {
+        var child = std.process.spawn(ctx.io, .{ .argv = &.{ ffmpeg, "-version" }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return false;
         const term = child.wait(ctx.io) catch return false;
         return switch (term) {
             .exited => |code| code == 0,
@@ -137,10 +158,25 @@ const Audio = struct {
         return if (e.snapshot().buffering) "Buffering..." else "Playing";
     }
 
+    fn install(ctx: *main.Ctx) bool {
+        var child = std.process.spawn(ctx.io, .{
+            .argv = &.{ "winget", "install", "--id", "Gyan.FFmpeg", "-e", "--silent", "--accept-source-agreements", "--accept-package-agreements" },
+            .stdin = .ignore,
+            .stdout = .ignore,
+            .stderr = .ignore,
+        }) catch return false;
+        const term = child.wait(ctx.io) catch return false;
+        return switch (term) {
+            .exited => |code| code == 0,
+            else => false,
+        };
+    }
+
     fn close(self: *Audio) void {
         if (self.source) |s| s.cancel.store(true, .release);
         if (self.engine) |e| e.stop();
         if (self.store) |st| st.deinit();
+        if (self.ffmpeg.len > 0) self.gpa.free(self.ffmpeg);
         if (self.engine) |e| e.deinit();
         self.* = .{};
     }
@@ -819,6 +855,12 @@ const Screen = struct {
                                     notice = "Paused here; the server did not answer.";
                                 };
                             }
+                        } else if (builtin.os.tag == .windows and k.matches('f', .{ .ctrl = true }) and audio.no_ffmpeg) {
+                            try self.waiting("Installing ffmpeg with winget, this can take a few minutes...");
+                            if (Audio.install(self.ctx)) {
+                                audio.close();
+                                if (!paused) audio = Audio.start(self.ctx, self.svc, run_.url);
+                            } else notice = "Could not install ffmpeg. Run: winget install Gyan.FFmpeg";
                         } else if (k.matches(vaxis.Key.page_up, .{})) {
                             scroll += 5;
                         } else if (k.matches(vaxis.Key.page_down, .{})) {
@@ -853,7 +895,9 @@ const Screen = struct {
                 .system => "",
                 .problem => "Problem: ",
             };
-            const text = try std.mem.concat(fa, u8, &.{ who, try clean(fa, m.text) });
+            var body = try clean(fa, m.text);
+            if (m.who == .dj) body = try std.mem.replaceOwned(u8, fa, body, "**", "");
+            const text = try std.mem.concat(fa, u8, &.{ who, body });
             const style: vaxis.Style = if (m.who == .user) dim else .{};
             var parts = std.mem.splitScalar(u8, text, '\n');
             while (parts.next()) |part| {

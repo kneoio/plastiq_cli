@@ -72,6 +72,7 @@ pub const Store = struct {
     io: Io,
     dir: []u8,
     byte_limit: u64,
+    ffmpeg: []const u8 = "ffmpeg",
     mutex: Io.Mutex = .init,
     cond: Io.Condition = .init,
     sources: std.StringHashMapUnmanaged(*PcmSource) = .empty,
@@ -280,7 +281,7 @@ pub const Store = struct {
 
     fn decodeLive(self: *Store, s: *PcmSource) void {
         const argv = [_][]const u8{
-            "ffmpeg", "-v", "error", "-rw_timeout", "15000000", "-i", s.in_path, "-vn", "-map", "0:a:0",
+            self.ffmpeg, "-v", "error", "-rw_timeout", "15000000", "-i", s.in_path, "-vn", "-map", "0:a:0",
             "-af", "aresample=44100", "-ac", "2", "-c:a", "pcm_s16le", "-f", "s16le", "-",
         };
         var child = std.process.spawn(self.io, .{ .argv = &argv, .stdin = .ignore, .stdout = .pipe, .stderr = .ignore }) catch return fail(s);
@@ -335,7 +336,7 @@ pub const Store = struct {
 
     fn decodeWithFfmpeg(self: *Store, s: *PcmSource) void {
         const argv = [_][]const u8{
-            "ffmpeg",      "-y",           "-v",   "error",       "-i", s.in_path,
+            self.ffmpeg,   "-y",           "-v",   "error",       "-i", s.in_path,
             "-vn",         "-map",         "0:a:0", "-af",        "aresample=44100:filter_size=64:cutoff=0.97",
             "-ac",         "2",            "-c:a", "pcm_s16le",   "-f", "s16le",
             s.part_path,
