@@ -1,4 +1,4 @@
-//! The Vibe screen: tell the DJ a wish, start the vibe, hear it and chat.
+//! The Vibe screen: tell the DJ a wish, start the vibe, and hear it.
 const std = @import("std");
 const builtin = @import("builtin");
 const vaxis = @import("vaxis");
@@ -6,6 +6,7 @@ const core = @import("plastiq_core");
 const main = @import("main.zig");
 const services = @import("services.zig");
 const saved_state = @import("saved_state.zig");
+const spin_frames = @import("cmd_play.zig").spin_frames;
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -229,94 +230,6 @@ const Playlist = struct {
     }
 };
 
-/// Holds the chat's websocket: reconnects, and queues what arrives.
-const Chat = struct {
-    ctx: *main.Ctx,
-    svc: *services.Services,
-    mutex: Io.Mutex = .init,
-    socket: ?*core.ws.Socket = null,
-    inbox: std.ArrayList([]u8) = .empty,
-    quit: std.atomic.Value(bool) = .init(false),
-    thread: ?std.Thread = null,
-
-    fn run(self: *Chat) void {
-        while (!self.quit.load(.acquire)) {
-            self.session() catch {};
-            var waited: usize = 0;
-            while (waited < 40 and !self.quit.load(.acquire)) : (waited += 1) {
-                self.ctx.io.sleep(.fromMilliseconds(tick_ms), .awake) catch {};
-            }
-        }
-    }
-
-    fn session(self: *Chat) !void {
-        const gpa = self.ctx.gpa;
-        const token = (try self.svc.session.accessTokenOwned(gpa)) orelse return;
-        defer gpa.free(token);
-        const encoded = try core.http.encodeComponent(gpa, token);
-        defer gpa.free(encoded);
-        const url = try std.fmt.allocPrint(gpa, "{s}/ws/vibe-chat?oidc={s}", .{ self.svc.loaded.effective.jesoos_base, encoded });
-        defer gpa.free(url);
-        const socket = try core.ws.Socket.connect(gpa, self.ctx.io, self.ctx.env, url, self.svc.loaded.effective.user_agent);
-        {
-            self.mutex.lockUncancelable(self.ctx.io);
-            defer self.mutex.unlock(self.ctx.io);
-            if (self.quit.load(.acquire)) {
-                socket.destroy();
-                return;
-            }
-            self.socket = socket;
-        }
-        defer {
-            self.mutex.lockUncancelable(self.ctx.io);
-            defer self.mutex.unlock(self.ctx.io);
-            self.socket = null;
-            socket.destroy();
-        }
-        try socket.send(core.vibe_chat.historyRequest());
-        while (!self.quit.load(.acquire)) {
-            const text = try socket.receive();
-            self.mutex.lockUncancelable(self.ctx.io);
-            defer self.mutex.unlock(self.ctx.io);
-            self.inbox.append(gpa, text) catch gpa.free(text);
-        }
-    }
-
-    fn drain(self: *Chat, log: *core.vibe_chat.Log) !bool {
-        self.mutex.lockUncancelable(self.ctx.io);
-        defer self.mutex.unlock(self.ctx.io);
-        const any = self.inbox.items.len > 0;
-        for (self.inbox.items) |text| {
-            defer self.ctx.gpa.free(text);
-            log.apply(text) catch {};
-        }
-        self.inbox.clearRetainingCapacity();
-        return any;
-    }
-
-    /// False when there is no connection to send on.
-    fn send(self: *Chat, content: []const u8) bool {
-        self.mutex.lockUncancelable(self.ctx.io);
-        defer self.mutex.unlock(self.ctx.io);
-        const s = self.socket orelse return false;
-        const request = core.vibe_chat.sendRequest(self.ctx.gpa, content) catch return false;
-        defer self.ctx.gpa.free(request);
-        s.send(request) catch return false;
-        return true;
-    }
-
-    fn stop(self: *Chat) void {
-        self.quit.store(true, .release);
-        {
-            self.mutex.lockUncancelable(self.ctx.io);
-            defer self.mutex.unlock(self.ctx.io);
-            if (self.socket) |s| s.interrupt();
-        }
-        if (self.thread) |t| t.join();
-        for (self.inbox.items) |text| self.ctx.gpa.free(text);
-        self.inbox.deinit(self.ctx.gpa);
-    }
-};
 
 const Field = struct { key: []const u8, input: TextInput };
 
@@ -419,12 +332,40 @@ const Screen = struct {
         }
     }
 
-    fn waiting(self: *Screen, text: []const u8) !void {
+    fn waiting(self: *Screen, text: []const u8, frame: usize) !void {
         const win = try self.begin();
         const row = try self.put(win, 0, "Vibe", bold) + 1;
-        _ = try self.put(win, row, text, .{});
+        const line = try std.fmt.allocPrint(self.frame.allocator(), "{s} {s}", .{ spin_frames[frame % spin_frames.len], text });
+        _ = try self.put(win, row, line, .{});
         try self.end();
     }
+
+    /// Animates `text` while the caller waits for something slow. The caller
+    /// draws nothing until `stop`.
+    const Spin = struct {
+        screen: *Screen,
+        text: []const u8,
+        done: std.atomic.Value(bool) = .init(false),
+        thread: ?std.Thread = null,
+
+        fn run(self: *Spin) void {
+            var frame: usize = 0;
+            while (!self.done.load(.acquire)) : (frame += 1) {
+                self.screen.waiting(self.text, frame) catch {};
+                self.screen.ctx.io.sleep(.fromMilliseconds(80), .awake) catch {};
+            }
+        }
+
+        fn start(self: *Spin) !void {
+            self.thread = try std.Thread.spawn(.{}, Spin.run, .{self});
+        }
+
+        fn stop(self: *Spin) void {
+            self.done.store(true, .release);
+            if (self.thread) |t| t.join();
+            self.thread = null;
+        }
+    };
 
     /// Keys pressed during a wait must not act a second time.
     fn dropKeys(self: *Screen) !void {
@@ -548,15 +489,21 @@ const Screen = struct {
 
     fn isAlive(self: *Screen, arena: Allocator) bool {
         var a = self.api();
+        var spin = Spin{ .screen = self, .text = "Checking for a running vibe..." };
+        spin.start() catch return false;
+        defer spin.stop();
         const t = self.token(arena) catch return false;
         return a.alive(arena, t) catch false;
     }
 
     fn rejoin(self: *Screen, arena: Allocator) !void {
         var a = self.api();
-        try self.waiting("Going back to your vibe...");
-        const t = self.token(arena) catch |e| return self.problem(arena, &a, e);
-        const playing = a.play(arena, t) catch |e| return self.problem(arena, &a, e);
+        var spin = Spin{ .screen = self, .text = "Going back to your vibe..." };
+        defer spin.stop();
+        try spin.start();
+        const answer = if (self.token(arena)) |t| a.play(arena, t) else |e| e;
+        spin.stop();
+        const playing = answer catch |e| return self.problem(arena, &a, e);
         try self.dropKeys();
         try self.live(.{ .url = playing.streamUrl });
     }
@@ -564,9 +511,12 @@ const Screen = struct {
     /// Asks the DJ about the wish; an accepted one is shown to start.
     fn ask(self: *Screen, arena: Allocator, text: []const u8) !void {
         var a = self.api();
-        try self.waiting("Asking the DJ...");
-        const t = self.token(arena) catch |e| return self.problem(arena, &a, e);
-        const answer = a.assess(arena, t, text) catch |e| return self.problem(arena, &a, e);
+        var spin = Spin{ .screen = self, .text = "Asking the DJ..." };
+        defer spin.stop();
+        try spin.start();
+        const result = if (self.token(arena)) |t| a.assess(arena, t, text) else |e| e;
+        spin.stop();
+        const answer = result catch |e| return self.problem(arena, &a, e);
         try self.dropKeys();
         var lines: std.ArrayList([]const u8) = .empty;
         switch (answer.verdict) {
@@ -669,10 +619,11 @@ const Screen = struct {
 
     fn startVibe(self: *Screen, arena: Allocator, vibe: Vibe) !void {
         var a = self.api();
-        try self.waiting("Starting your vibe...");
-        const t = self.token(arena) catch |e| return self.problem(arena, &a, e);
+        var spin = Spin{ .screen = self, .text = "Starting your vibe..." };
+        defer spin.stop();
+        try spin.start();
         const name = try self.callName(arena);
-        const started = a.start(arena, t, .{
+        const result = if (self.token(arena)) |t| a.start(arena, t, .{
             .scriptSlug = vibe.scriptSlug,
             .djId = vibe.djId,
             .variables = vibe.variables,
@@ -680,11 +631,16 @@ const Screen = struct {
             .music = vibe.music,
             .userName = if (name.len > 0) name else null,
             .public = if (vibe.public) true else null,
-        }) catch |e| return self.problem(arena, &a, e);
+        }) else |e| e;
+        const started = result catch |e| {
+            spin.stop();
+            return self.problem(arena, &a, e);
+        };
         try core.saved_vibes.add(arena, self.ctx.io, self.vibes_path, vibe);
         // The agenda build can take long enough for the token to run out.
-        const play_token = self.token(arena) catch |e| return self.problem(arena, &a, e);
-        const playing = a.play(arena, play_token) catch |e| return self.problem(arena, &a, e);
+        const answer = if (self.token(arena)) |t| a.play(arena, t) else |e| e;
+        spin.stop();
+        const playing = answer catch |e| return self.problem(arena, &a, e);
         try self.dropKeys();
         try self.live(.{
             .url = playing.streamUrl,
@@ -701,22 +657,21 @@ const Screen = struct {
         fit: ?core.party.MusicFit = null,
     };
 
-    /// The running vibe: what plays, and the chat with the DJ.
+    fn startAudio(self: *Screen, url: []const u8) !Audio {
+        var spin = Spin{ .screen = self, .text = "Starting the sound..." };
+        try spin.start();
+        defer spin.stop();
+        return Audio.start(self.ctx, self.svc, url);
+    }
+
+    /// The running vibe and what plays in it.
     fn live(self: *Screen, run_: Running) !void {
         const gpa = self.ctx.gpa;
-        var audio = Audio.start(self.ctx, self.svc, run_.url);
+        var audio = try self.startAudio(run_.url);
         defer audio.close();
         var playlist = Playlist{ .ctx = self.ctx, .svc = self.svc, .url = run_.url };
         playlist.thread = try std.Thread.spawn(.{}, Playlist.run, .{&playlist});
         defer playlist.stop();
-        var chat = Chat{ .ctx = self.ctx, .svc = self.svc };
-        chat.thread = try std.Thread.spawn(.{}, Chat.run, .{&chat});
-        defer chat.stop();
-        var log = core.vibe_chat.Log{ .gpa = gpa };
-        defer log.deinit();
-        var say = TextInput.init(gpa);
-        defer say.deinit();
-
         var seen: std.ArrayList(tl_mod.Song) = .empty;
         defer {
             for (seen.items) |s| {
@@ -733,7 +688,6 @@ const Screen = struct {
 
         var paused = false;
         var confirm_stop = false;
-        var scroll: usize = 0;
         var notice: []const u8 = "";
         var ticks: usize = 0;
         var dirty = true;
@@ -748,8 +702,6 @@ const Screen = struct {
                 }
                 dirty = true;
             }
-            if (try chat.drain(&log)) dirty = true;
-            if (log.no_party) return self.ended(&audio);
             if (paused and ticks > 0 and ticks % alive_ticks == 0) {
                 var arena = std.heap.ArenaAllocator.init(gpa);
                 defer arena.deinit();
@@ -758,8 +710,10 @@ const Screen = struct {
                     if (!(a.alive(arena.allocator(), t) catch true)) return self.ended(&audio);
                 } else |_| {}
             }
-            // The sound note changes on its own.
-            if (dirty or ticks % 10 == 0) {
+            const busy = !paused and (timeline == null or timeline.?.status == .warming_up or
+                if (audio.engine) |e| e.snapshot().buffering else false);
+            // The sound note and the spinner change on their own.
+            if (dirty or ticks % 10 == 0 or (busy and ticks % 2 == 0)) {
                 dirty = false;
                 const win = try self.begin();
                 const fa = self.frame.allocator();
@@ -778,6 +732,7 @@ const Screen = struct {
                     if (t.start_ms != null and t.edge_ms != null) line = try std.fmt.allocPrint(fa, "{s}  {s}", .{ line, try mmss(fa, t.edge_ms.? - t.start_ms.?) });
                     if (!paused) line = try std.fmt.allocPrint(fa, "{s}  ({s})", .{ line, audio.note() });
                 }
+                if (busy) line = try std.fmt.allocPrint(fa, "{s} {s}", .{ spin_frames[(ticks / 2) % spin_frames.len], line });
                 row = try self.put(win, row, line, .{});
                 if (timeline) |t| if (t.edge_ms) |edge| {
                     var i = seen.items.len;
@@ -801,17 +756,9 @@ const Screen = struct {
                     if (f.matched < total) row = try self.put(win, row, try std.fmt.allocPrint(fa, "Songs matching your music: {d} of {d}", .{ f.matched, total }), dim);
                 }
 
-                const bottom = win.height -| 3;
-                if (row < bottom) {
-                    const box = win.child(.{ .y_off = @intCast(row), .height = bottom - row, .border = .{ .where = .top } });
-                    try self.drawChat(box, &log, &scroll);
-                }
-                var foot = notice;
-                if (log.busy) |b| foot = b;
-                if (confirm_stop) foot = "Stop the vibe? It ends for good and can't be resumed. y/n";
+                const foot = if (confirm_stop) "Stop the vibe? It ends for good and can't be resumed. y/n" else notice;
                 _ = try self.put(win, win.height -| 3, foot, dim);
-                _ = try self.input(win, win.height -| 2, "You", &say, true);
-                const help = try std.fmt.allocPrint(fa, "enter send, ctrl+p {s}, ctrl+s stop, pgup/pgdn scroll, esc back", .{if (paused) "resume" else "pause"});
+                const help = try std.fmt.allocPrint(fa, "ctrl+p {s}, ctrl+s stop, esc back", .{if (paused) "resume" else "pause"});
                 _ = win.print(&.{.{ .text = help, .style = dim }}, .{ .row_offset = win.height -| 1, .wrap = .none });
                 try self.end();
             }
@@ -820,7 +767,7 @@ const Screen = struct {
                 dirty = true;
                 switch (event) {
                     .winsize => |ws| try self.resize(ws),
-                    .paste => |t| try self.typePaste(&say, t),
+                    .paste => |t| gpa.free(t),
                     .key_press => |k| {
                         notice = "";
                         if (k.matches('c', .{ .ctrl = true })) {
@@ -829,6 +776,7 @@ const Screen = struct {
                             confirm_stop = false;
                             if (k.matches('y', .{})) return self.stopVibe(&audio);
                         } else if (k.matches(vaxis.Key.escape, .{})) {
+                            try self.waiting("Leaving the vibe...", 0);
                             return;
                         } else if (k.matches('s', .{ .ctrl = true })) {
                             confirm_stop = true;
@@ -840,41 +788,36 @@ const Screen = struct {
                                 notice = "Sign in again (run `plastiq login`).";
                                 continue;
                             };
+                            var spin = Spin{ .screen = self, .text = if (paused) "Resuming..." else "Pausing..." };
+                            defer spin.stop();
+                            if (!paused) audio.close();
+                            try spin.start();
                             if (paused) {
-                                const lives = a.resumeParty(arena.allocator(), t) catch {
+                                const resumed = a.resumeParty(arena.allocator(), t);
+                                spin.stop();
+                                const lives = resumed catch {
                                     notice = "Could not resume, try again.";
                                     continue;
                                 };
                                 if (!lives) return self.ended(&audio);
                                 paused = false;
-                                audio = Audio.start(self.ctx, self.svc, run_.url);
+                                audio = try self.startAudio(run_.url);
                             } else {
                                 paused = true;
-                                audio.close();
                                 a.pause(arena.allocator(), t) catch {
                                     notice = "Paused here; the server did not answer.";
                                 };
                             }
                         } else if (builtin.os.tag == .windows and k.matches('f', .{ .ctrl = true }) and audio.no_ffmpeg) {
-                            try self.waiting("Installing ffmpeg with winget, this can take a few minutes...");
-                            if (Audio.install(self.ctx)) {
+                            var spin = Spin{ .screen = self, .text = "Installing ffmpeg with winget, this can take a few minutes..." };
+                            try spin.start();
+                            const installed = Audio.install(self.ctx);
+                            spin.stop();
+                            if (installed) {
                                 audio.close();
-                                if (!paused) audio = Audio.start(self.ctx, self.svc, run_.url);
+                                if (!paused) audio = try self.startAudio(run_.url);
                             } else notice = "Could not install ffmpeg. Run: winget install Gyan.FFmpeg";
-                        } else if (k.matches(vaxis.Key.page_up, .{})) {
-                            scroll += 5;
-                        } else if (k.matches(vaxis.Key.page_down, .{})) {
-                            scroll -|= 5;
-                        } else if (k.matches(vaxis.Key.enter, .{})) {
-                            var arena = std.heap.ArenaAllocator.init(gpa);
-                            defer arena.deinit();
-                            const text = try contents(arena.allocator(), &say);
-                            if (text.len == 0) continue;
-                            if (chat.send(text)) {
-                                say.clearRetainingCapacity();
-                                scroll = 0;
-                            } else notice = "The chat is not connected yet.";
-                        } else try typeKey(&say, k);
+                        }
                     },
                 }
             }
@@ -883,50 +826,17 @@ const Screen = struct {
         }
     }
 
-    /// The newest messages at the bottom; `scroll` counts lines up from there.
-    fn drawChat(self: *Screen, box: vaxis.Window, log: *const core.vibe_chat.Log, scroll: *usize) !void {
-        if (box.width == 0 or box.height == 0) return;
-        const fa = self.frame.allocator();
-        var lines: std.ArrayList(struct { text: []const u8, style: vaxis.Style }) = .empty;
-        for (log.messages.items) |m| {
-            const who: []const u8 = switch (m.who) {
-                .user => "You: ",
-                .dj => "DJ: ",
-                .system => "",
-                .problem => "Problem: ",
-            };
-            var body = try clean(fa, m.text);
-            if (m.who == .dj) body = try std.mem.replaceOwned(u8, fa, body, "**", "");
-            const text = try std.mem.concat(fa, u8, &.{ who, body });
-            const style: vaxis.Style = if (m.who == .user) dim else .{};
-            var parts = std.mem.splitScalar(u8, text, '\n');
-            while (parts.next()) |part| {
-                var rest = part;
-                while (true) {
-                    const cut = wrapAt(box, rest, box.width);
-                    try lines.append(fa, .{ .text = rest[0..cut], .style = style });
-                    rest = std.mem.trimStart(u8, rest[cut..], " ");
-                    if (rest.len == 0) break;
-                }
-            }
-        }
-        const height: usize = box.height;
-        scroll.* = @min(scroll.*, lines.items.len -| height);
-        const last = lines.items.len - scroll.*;
-        const from = last -| height;
-        for (lines.items[from..last], 0..) |l, i| {
-            _ = box.print(&.{.{ .text = l.text, .style = l.style }}, .{ .row_offset = @intCast(i), .wrap = .none });
-        }
-    }
-
     fn stopVibe(self: *Screen, audio: *Audio) !void {
         audio.close();
         var arena = std.heap.ArenaAllocator.init(self.ctx.gpa);
         defer arena.deinit();
         var a = self.api();
-        try self.waiting("Stopping your vibe...");
-        const t = self.token(arena.allocator()) catch |e| return self.problem(arena.allocator(), &a, e);
-        a.stop(arena.allocator(), t) catch |e| return self.problem(arena.allocator(), &a, e);
+        var spin = Spin{ .screen = self, .text = "Stopping your vibe..." };
+        defer spin.stop();
+        try spin.start();
+        const result = if (self.token(arena.allocator())) |t| a.stop(arena.allocator(), t) else |e| e;
+        spin.stop();
+        result catch |e| return self.problem(arena.allocator(), &a, e);
         try self.message(&.{"Your vibe is over."});
     }
 
@@ -935,25 +845,6 @@ const Screen = struct {
         try self.message(&.{"This vibe has ended. Start a new vibe."});
     }
 };
-
-/// How many bytes of `text` fit in `width` cells, broken at a space when there is one.
-fn wrapAt(win: vaxis.Window, text: []const u8, width: u16) usize {
-    var it = std.unicode.Utf8View.initUnchecked(text).iterator();
-    var used: usize = 0;
-    var space: usize = 0;
-    var at: usize = 0;
-    while (it.nextCodepointSlice()) |cp| {
-        used += win.gwidth(cp);
-        if (used > width) {
-            if (cp[0] == ' ') return at;
-            if (space > 0) return space;
-            return if (at > 0) at else cp.len;
-        }
-        if (cp[0] == ' ') space = at;
-        at += cp.len;
-    }
-    return text.len;
-}
 
 /// Runs the Vibe screen until the user leaves it. True when they asked to quit.
 pub fn run(ctx: *main.Ctx, svc: *services.Services) !bool {

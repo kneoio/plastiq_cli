@@ -634,7 +634,7 @@ fn askSignedOut(ctx: *main.Ctx) !SignedOutChoice {
     return .quit;
 }
 
-fn chooseSource(ctx: *main.Ctx, svc: *services.Services) !?[]u8 {
+fn chooseSource(ctx: *main.Ctx, svc: *services.Services, player: ?*core.player.Player) !?[]u8 {
     const gpa = ctx.gpa;
     var tty = term_mod.Term.enter() catch return error.NoSource;
     defer tty.leave();
@@ -715,7 +715,12 @@ fn chooseSource(ctx: *main.Ctx, svc: *services.Services) !?[]u8 {
                             try ctx.out.writeAll("\x1b[H\x1b[J");
                             try ctx.out.flush();
                             tty.leave();
-                            if (try vibe_screen.run(ctx, svc)) return null;
+                            // One sound at a time: the music waits while the vibe screen is open.
+                            const was_playing = if (player) |p| p.state().playing else false;
+                            if (was_playing) player.?.togglePause();
+                            const quit = try vibe_screen.run(ctx, svc);
+                            if (was_playing) player.?.togglePause();
+                            if (quit) return null;
                             tty = term_mod.Term.enter() catch return error.NoSource;
                         },
                         .up, .folder => {
@@ -734,7 +739,7 @@ fn chooseSource(ctx: *main.Ctx, svc: *services.Services) !?[]u8 {
     }
 }
 
-const spin_frames = [_][]const u8{ "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" };
+pub const spin_frames = [_][]const u8{ "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" };
 
 const Spinner = struct {
     io: std.Io,
@@ -943,7 +948,7 @@ fn runOnce(ctx: *main.Ctx, args: []const []const u8) !u8 {
                 },
             }
         }
-        chosen = chooseSource(ctx, svc.?) catch |e| switch (e) {
+        chosen = chooseSource(ctx, svc.?, null) catch |e| switch (e) {
             // Without a terminal there is nothing to choose with.
             error.NoSource => if (folder_only) {
                 try ctx.err.writeAll("usage: plastiq play [folder|file|mixpla]\n");
@@ -1155,7 +1160,7 @@ fn runOnce(ctx: *main.Ctx, args: []const []const u8) !u8 {
                         },
                         'o' => {
                             try ctx.out.writeAll("\r\x1b[J");
-                            const picked = chooseSource(ctx, svc.?) catch null;
+                            const picked = chooseSource(ctx, svc.?, &player) catch null;
                             if (picked) |src| {
                                 pending_switch = src;
                                 quit = true;
