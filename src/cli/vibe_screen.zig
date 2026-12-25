@@ -667,7 +667,10 @@ const Screen = struct {
     /// The running vibe and what plays in it.
     fn live(self: *Screen, run_: Running) !void {
         const gpa = self.ctx.gpa;
-        var audio = try self.startAudio(run_.url);
+        // A warming vibe has no audio yet and ffmpeg gives up on it, so the
+        // sound starts once the playlist says otherwise.
+        var audio = Audio{};
+        var want_sound = true;
         defer audio.close();
         var playlist = Playlist{ .ctx = self.ctx, .svc = self.svc, .url = run_.url };
         playlist.thread = try std.Thread.spawn(.{}, Playlist.run, .{&playlist});
@@ -702,6 +705,11 @@ const Screen = struct {
                 }
                 dirty = true;
             }
+            if (want_sound and !paused) if (timeline) |t| if (t.status != .warming_up) {
+                want_sound = false;
+                audio = try self.startAudio(run_.url);
+                dirty = true;
+            };
             if (paused and ticks > 0 and ticks % alive_ticks == 0) {
                 var arena = std.heap.ArenaAllocator.init(gpa);
                 defer arena.deinit();
@@ -730,7 +738,8 @@ const Screen = struct {
                 var line = try std.fmt.allocPrint(fa, "{s}", .{status});
                 if (timeline) |t| {
                     if (t.start_ms != null and t.edge_ms != null) line = try std.fmt.allocPrint(fa, "{s}  {s}", .{ line, try mmss(fa, t.edge_ms.? - t.start_ms.?) });
-                    if (!paused) line = try std.fmt.allocPrint(fa, "{s}  ({s})", .{ line, audio.note() });
+                    const note = audio.note();
+                    if (!paused and note.len > 0) line = try std.fmt.allocPrint(fa, "{s}  ({s})", .{ line, note });
                 }
                 if (busy) line = try std.fmt.allocPrint(fa, "{s} {s}", .{ spin_frames[(ticks / 2) % spin_frames.len], line });
                 row = try self.put(win, row, line, .{});
@@ -801,7 +810,7 @@ const Screen = struct {
                                 };
                                 if (!lives) return self.ended(&audio);
                                 paused = false;
-                                audio = try self.startAudio(run_.url);
+                                want_sound = true;
                             } else {
                                 paused = true;
                                 a.pause(arena.allocator(), t) catch {
@@ -815,7 +824,7 @@ const Screen = struct {
                             spin.stop();
                             if (installed) {
                                 audio.close();
-                                if (!paused) audio = try self.startAudio(run_.url);
+                                want_sound = true;
                             } else notice = "Could not install ffmpeg. Run: winget install Gyan.FFmpeg";
                         }
                     },
