@@ -297,6 +297,43 @@ pub const Player = struct {
         try self.startAt(start, 0, autoplay);
     }
 
+    /// Songs that arrive while the queue plays; takes ownership. With `before`
+    /// they go in front of that item, else at the end.
+    pub fn addItems(self: *Player, items: []const *Item, before: ?*Item) !void {
+        try self.original.ensureUnusedCapacity(self.gpa, items.len);
+        try self.queue.ensureUnusedCapacity(self.gpa, items.len);
+        const upcoming = self.upcomingItems();
+        const at = if (before) |b| std.mem.indexOfScalar(*Item, self.original.items, b).? else self.original.items.len;
+        self.original.insertSliceAssumeCapacity(at, items);
+        const cur = self.current();
+        if (self.shuffle) {
+            const batch = try self.gpa.dupe(*Item, items);
+            defer self.gpa.free(batch);
+            self.rng.random().shuffle(*Item, batch);
+            for (batch) |it| {
+                const lo = @min(self.queue.items.len, self.index + 2);
+                const pos = self.rng.random().intRangeAtMost(usize, lo, self.queue.items.len);
+                self.queue.insertAssumeCapacity(pos, it);
+            }
+        } else {
+            const pos = if (before) |b| self.indexOf(b).? else self.queue.items.len;
+            self.queue.insertSliceAssumeCapacity(pos, items);
+        }
+        if (cur) |c| self.index = self.indexOf(c).?;
+        if (!self.finished and !std.meta.eql(upcoming, self.upcomingItems())) self.dirty = true;
+    }
+
+    fn upcomingItems(self: *const Player) [lookahead_items]?*Item {
+        var out: [lookahead_items]?*Item = @splat(null);
+        var i = self.index;
+        for (&out) |*o| {
+            i = self.after(i) orelse break;
+            if (i >= self.queue.items.len) break;
+            o.* = self.queue.items[i];
+        }
+        return out;
+    }
+
     fn reshuffle(self: *Player, first: *Item) void {
         self.queue.clearRetainingCapacity();
         self.queue.appendAssumeCapacity(first);
@@ -880,6 +917,31 @@ test "shuffle keeps the current song first and unshuffle restores the order" {
     p.setShuffle(false);
     try testing.expect(p.queue.items[1] == cur);
     try testing.expectEqual(@as(usize, 1), p.state().index);
+}
+
+test "songs added while playing keep their place and the current song" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var nb: [64]u8 = undefined;
+    const env = try testEnv(gpa, io, &nb);
+    defer Io.Dir.cwd().deleteTree(io, env.dir) catch {};
+    defer env.store.deinit();
+    defer env.engine.deinit();
+    var p = Player.init(gpa, io, env.store, env.engine);
+    defer p.deinit();
+    const its = try testItems(gpa, &.{ "test/fixtures/tone.flac", "test/fixtures/tone_44100.wav", "test/fixtures/tone.mp3", "test/fixtures/tone_48000_mono.wav" });
+    defer gpa.free(its);
+    try p.setQueue(its[1..2], 0, true);
+    try p.addItems(its[0..1], its[1]);
+    try p.addItems(its[2..3], null);
+    try testing.expectEqualSlices(*Item, its[0..3], p.queue.items);
+    try testing.expectEqual(@as(usize, 1), p.state().index);
+    p.setShuffle(true);
+    try p.addItems(its[3..4], null);
+    try testing.expect(p.current().? == its[1]);
+    try testing.expectEqual(@as(usize, 4), p.queue.items.len);
+    p.setShuffle(false);
+    try testing.expectEqualSlices(*Item, its, p.queue.items);
 }
 
 test "a song that cannot be loaded is skipped and reported" {

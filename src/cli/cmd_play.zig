@@ -7,8 +7,7 @@ const services = @import("services.zig");
 const cmd_library = @import("cmd_library.zig");
 const vibe_screen = @import("vibe_screen.zig");
 const cmd_auth = @import("cmd_auth.zig");
-
-const audio_exts = [_][]const u8{ ".wav", ".mp3", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".wma", ".aif", ".aiff" };
+const scan_mod = @import("scan.zig");
 
 pub const Options = struct {
     mix: bool = false,
@@ -60,12 +59,6 @@ pub fn parseOptions(gpa: std.mem.Allocator, args: []const []const u8) !Options {
     return o;
 }
 
-fn isAudio(name: []const u8) bool {
-    const ext = std.fs.path.extension(name);
-    for (audio_exts) |e| if (std.ascii.eqlIgnoreCase(ext, e)) return true;
-    return false;
-}
-
 fn lessThan(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.lessThan(u8, a, b);
 }
@@ -83,7 +76,7 @@ pub fn expandItems(gpa: std.mem.Allocator, io: std.Io, specs: []const []const u8
             defer found.deinit(gpa);
             errdefer for (found.items) |f| gpa.free(f);
             while (try walker.next(io)) |e| {
-                if (e.kind != .file or !isAudio(e.basename)) continue;
+                if (e.kind != .file or !scan_mod.isAudio(e.basename)) continue;
                 try found.append(gpa, try std.fs.path.join(gpa, &.{ spec, e.path }));
             }
             std.mem.sort([]u8, found.items, {}, struct {
@@ -532,41 +525,68 @@ fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: 
     try ctx.out.flush();
 }
 
-/// Tells the user the folder scan is busy, so a big folder does not look stuck.
-const Scan = struct {
-    io: std.Io,
-    out: *std.Io.Writer,
-    shown: std.Io.Timestamp,
-    frame: usize = 0,
-    found: usize = 0,
-    /// Off while subfolders are counted again, so the number never goes back.
-    counting: bool = true,
+/// Hands the songs of a running folder scan to the player.
+const Feed = struct {
+    gpa: std.mem.Allocator,
+    scan: ?*scan_mod.Scan = null,
+    paths: std.ArrayList([]u8) = .empty,
+    /// The song to resume, queued first; what the scan finds before it goes in front.
+    anchor: ?*core.player.Item = null,
+    over: bool = false,
 
-    fn tick(self: *Scan) void {
-        const now = std.Io.Clock.awake.now(self.io);
-        if (self.shown.durationTo(now).toMilliseconds() < 100) return;
-        self.shown = now;
-        self.frame += 1;
-        self.out.print("\r\x1b[K{s} Looking for music... {d} found", .{ spin_frames[self.frame % spin_frames.len], self.found }) catch {};
-        self.out.flush() catch {};
+    fn deinit(self: *Feed) void {
+        if (self.scan) |s| s.destroy();
+        for (self.paths.items) |p| self.gpa.free(p);
+        self.paths.deinit(self.gpa);
+    }
+
+    fn busy(self: *const Feed) bool {
+        return self.scan != null and !self.over;
+    }
+
+    /// Returns as soon as there is one song to play.
+    fn open(self: *Feed, io: std.Io, specs: []const []const u8, resume_path: ?[]const u8, player: *core.player.Player, out: *std.ArrayList(*core.player.Item)) !u8 {
+        for (specs) |spec| _ = std.Io.Dir.cwd().statFile(io, spec, .{}) catch return error.ItemNotFound;
+        self.scan = try scan_mod.Scan.start(self.gpa, io, specs);
+        if (resume_path) |p| if (std.Io.Dir.cwd().statFile(io, p, .{})) |_| {
+            const it = try core.player.Player.makeItem(player.gpa, p);
+            try out.append(player.gpa, it);
+            self.anchor = it;
+            return 0;
+        } else |_| {};
+        while (out.items.len == 0 and !self.over) {
+            self.over = try self.scan.?.take(&self.paths);
+            for (self.paths.items) |p| {
+                try out.append(player.gpa, try core.player.Player.makeItem(player.gpa, p));
+                self.gpa.free(p);
+            }
+            self.paths.clearRetainingCapacity();
+            if (out.items.len == 0 and !self.over) try io.sleep(.fromMilliseconds(5), .awake);
+        }
+        return 0;
+    }
+
+    fn pump(self: *Feed, player: *core.player.Player) !void {
+        if (!self.busy()) return;
+        self.over = try self.scan.?.take(&self.paths);
+        if (self.paths.items.len == 0) return;
+        var items: std.ArrayList(*core.player.Item) = .empty;
+        defer items.deinit(self.gpa);
+        for (self.paths.items) |p| {
+            if (self.anchor) |a| if (std.mem.eql(u8, a.path, p)) {
+                try player.addItems(items.items, a);
+                items.clearRetainingCapacity();
+                self.anchor = null;
+                continue;
+            };
+            try items.append(self.gpa, try core.player.Player.makeItem(player.gpa, p));
+        }
+        for (self.paths.items) |p| self.gpa.free(p);
+        self.paths.clearRetainingCapacity();
+        try player.addItems(items.items, self.anchor);
+        if (player.state().finished and player.nextItem() != null) try player.next();
     }
 };
-
-fn countAudio(gpa: std.mem.Allocator, io: std.Io, path: []const u8, scan: *Scan) usize {
-    var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return 0;
-    defer dir.close(io);
-    var walker = dir.walk(gpa) catch return 0;
-    defer walker.deinit();
-    var n: usize = 0;
-    while (walker.next(io) catch null) |e| {
-        if (e.kind == .file and isAudio(e.basename)) {
-            n += 1;
-            if (scan.counting) scan.found += 1;
-        }
-        scan.tick();
-    }
-    return n;
-}
 
 const Entry = struct {
     label: []u8,
@@ -583,15 +603,10 @@ fn freeEntries(gpa: std.mem.Allocator, list: *std.ArrayList(Entry)) void {
     list.clearRetainingCapacity();
 }
 
-fn listEntries(gpa: std.mem.Allocator, io: std.Io, cwd: []const u8, out: *std.ArrayList(Entry), screen: *std.Io.Writer) !void {
-    try screen.print("\x1b[H\x1b[JChoose source\r\n\r\nOn this computer: {s}\r\n", .{cwd});
-    try screen.writeAll("Looking for music...");
-    try screen.flush();
-    var scan = Scan{ .io = io, .out = screen, .shown = std.Io.Clock.awake.now(io) };
+fn listEntries(gpa: std.mem.Allocator, io: std.Io, cwd: []const u8, out: *std.ArrayList(Entry)) !void {
     try out.append(gpa, .{ .label = try gpa.dupe(u8, "My Cloud"), .path = null, .kind = .cloud });
     try out.append(gpa, .{ .label = try gpa.dupe(u8, "Vibe"), .path = null, .kind = .vibe });
-    const here = countAudio(gpa, io, cwd, &scan);
-    try out.append(gpa, .{ .label = try gpa.dupe(u8, "Play this folder"), .path = try gpa.dupe(u8, cwd), .kind = .here, .count = here });
+    try out.append(gpa, .{ .label = try gpa.dupe(u8, "Play this folder"), .path = try gpa.dupe(u8, cwd), .kind = .here });
     if (std.fs.path.dirname(cwd)) |parent| {
         try out.append(gpa, .{ .label = try gpa.dupe(u8, ".."), .path = try gpa.dupe(u8, parent), .kind = .up });
     }
@@ -608,15 +623,33 @@ fn listEntries(gpa: std.mem.Allocator, io: std.Io, cwd: []const u8, out: *std.Ar
         try names.append(gpa, try gpa.dupe(u8, e.name));
     }
     std.mem.sort([]u8, names.items, {}, lessThan);
-    scan.counting = false;
     for (names.items) |n| {
         const full = try std.fs.path.join(gpa, &.{ cwd, n });
-        const c = countAudio(gpa, io, full, &scan);
-        if (c == 0) {
-            gpa.free(full);
-            continue;
+        try out.append(gpa, .{ .label = try gpa.dupe(u8, n), .path = full, .kind = .folder });
+    }
+}
+
+fn countSongs(entries: []Entry, cwd: []const u8, paths: []const []u8) void {
+    for (paths) |p| {
+        const rel = std.mem.trimStart(u8, p[cwd.len..], "/\\");
+        const top = rel[0 .. std.mem.indexOfAny(u8, rel, "/\\") orelse 0];
+        for (entries) |*e| {
+            if (e.kind == .here or (e.kind == .folder and std.mem.eql(u8, e.label, top))) e.count += 1;
         }
-        try out.append(gpa, .{ .label = try gpa.dupe(u8, n), .path = full, .kind = .folder, .count = c });
+    }
+}
+
+/// Folders without music leave the list once all of it is counted; the selected one stays.
+fn dropEmpty(gpa: std.mem.Allocator, entries: *std.ArrayList(Entry), sel: *usize) void {
+    var i = entries.items.len;
+    while (i > 0) {
+        i -= 1;
+        const e = entries.items[i];
+        if (e.kind != .folder or e.count > 0 or i == sel.*) continue;
+        gpa.free(e.label);
+        gpa.free(e.path.?);
+        _ = entries.orderedRemove(i);
+        if (i < sel.*) sel.* -= 1;
     }
 }
 
@@ -651,12 +684,31 @@ fn chooseSource(ctx: *main.Ctx, svc: *services.Services, player: ?*core.player.P
     var note: []const u8 = "";
     var rescan = true;
     var redraw = true;
+    var counter: ?*scan_mod.Scan = null;
+    defer if (counter) |c| c.destroy();
+    var batch: std.ArrayList([]u8) = .empty;
+    defer batch.deinit(gpa);
     while (true) {
         if (rescan) {
+            if (counter) |c| c.destroy();
+            counter = null;
             freeEntries(gpa, &entries);
-            try listEntries(gpa, ctx.io, cwd, &entries, ctx.out);
+            try listEntries(gpa, ctx.io, cwd, &entries);
+            counter = try scan_mod.Scan.start(gpa, ctx.io, &.{cwd});
             rescan = false;
             redraw = true;
+        }
+        if (counter) |c| {
+            const last = try c.take(&batch);
+            if (batch.items.len > 0 or last) redraw = true;
+            countSongs(entries.items, cwd, batch.items);
+            for (batch.items) |p| gpa.free(p);
+            batch.clearRetainingCapacity();
+            if (last) {
+                dropEmpty(gpa, &entries, &sel);
+                c.destroy();
+                counter = null;
+            }
         }
         if (redraw) {
             const rows: usize = 14;
@@ -667,7 +719,7 @@ fn chooseSource(ctx: *main.Ctx, svc: *services.Services, player: ?*core.player.P
                 if (i == 2) try ctx.out.print("\r\nOn this computer: {s}\r\n", .{cwd});
                 if (i < first or i >= first + rows) continue;
                 try ctx.out.print("{s} {s}", .{ if (i == sel) ">" else " ", e.label });
-                if (e.kind == .here or e.kind == .folder) try ctx.out.print("  ({d})", .{e.count});
+                if (e.kind == .here or e.kind == .folder) try ctx.out.print("  ({d}{s})", .{ e.count, if (counter != null) "…" else "" });
                 try ctx.out.writeAll("\r\n");
             }
             try ctx.out.print("\r\n{s}\r\nup/down move, enter open or play, left back, q quit\r\n", .{note});
@@ -704,7 +756,7 @@ fn chooseSource(ctx: *main.Ctx, svc: *services.Services, player: ?*core.player.P
                     switch (e.kind) {
                         .cloud => return try gpa.dupe(u8, "mixpla:all"),
                         .here => {
-                            if (e.count == 0) {
+                            if (e.count == 0 and counter == null) {
                                 note = "no audio in this folder";
                             } else {
                                 try ctx.out.writeAll("\x1b[H\x1b[J");
@@ -883,6 +935,7 @@ fn saveState(saved: *saved_state.Saved, p: *core.player.Player, engine: *core.en
     const pos: i64 = if (st.finished) 0 else @intCast(st.position / core.pcm.rate);
     saved.setStr("playback", "source", source_key) catch return;
     saved.setStr("playback", "song_id", cur.id) catch return;
+    saved.setStr("playback", "song_path", cur.path) catch return;
     saved.setNum("playback", "position_sec", pos) catch return;
     saved.setBool("playback", "shuffle", p.shuffle) catch return;
     saved.setStr("playback", "repeat", @tagName(p.repeat)) catch return;
@@ -960,6 +1013,7 @@ fn runOnce(ctx: *main.Ctx, args: []const []const u8) !u8 {
         one[0] = chosen.?;
         gpa.free(opts.items);
         opts.items = one;
+        opts.autoplay = true;
     }
     for (@constCast(opts.items)) |*it| {
         if (std.mem.eql(u8, it.*, "mixpla")) it.* = "mixpla:all";
@@ -1001,9 +1055,16 @@ fn runOnce(ctx: *main.Ctx, args: []const []const u8) !u8 {
 
     var item_list: std.ArrayList(*core.player.Item) = .empty;
     defer item_list.deinit(gpa);
-    var spinner = Spinner{ .io = ctx.io, .label = "Loading..." };
+    var feed = Feed{ .gpa = gpa };
+    defer feed.deinit();
+    const local = for (opts.items) |spec| {
+        if (std.mem.startsWith(u8, spec, "mixpla:")) break false;
+    } else true;
+    const same_source = if (saved.getStr("playback", "source")) |s0| std.mem.eql(u8, s0, source_key) else false;
+    var spinner = Spinner{ .io = ctx.io, .label = if (local) "Looking for music..." else "Loading..." };
     spinner.start();
-    const built = buildItems(ctx, opts, &item_list, &svc) catch |e| {
+    const resume_path = if (local and same_source) saved.getStr("playback", "song_path") else null;
+    const built = (if (local) feed.open(ctx.io, opts.items, resume_path, &player, &item_list) else buildItems(ctx, opts, &item_list, &svc)) catch |e| {
         spinner.stop();
         for (item_list.items) |it| player.freeItemPublic(it);
         try ctx.err.print("plastiq: cannot read items: {s}\n", .{@errorName(e)});
@@ -1028,7 +1089,6 @@ fn runOnce(ctx: *main.Ctx, args: []const []const u8) !u8 {
     }
     var resume_idx: usize = 0;
     var resume_pos: u64 = 0;
-    const same_source = if (saved.getStr("playback", "source")) |s0| std.mem.eql(u8, s0, source_key) else false;
     if (same_source) if (saved.getStr("playback", "song_id")) |sid| {
         for (item_list.items, 0..) |it, i| if (std.mem.eql(u8, it.id, sid)) {
             resume_idx = i;
@@ -1053,6 +1113,12 @@ fn runOnce(ctx: *main.Ctx, args: []const []const u8) !u8 {
     var eq_band: usize = 0;
     while (!quit) {
         try player.tick();
+        try feed.pump(&player);
+        if (feed.scan) |sc| if (sc.takeProblem()) |p| {
+            defer gpa.free(p);
+            flash = flash_buf[0..@min(p.len, flash_buf.len)];
+            @memcpy(flash_buf[0..flash.len], p[0..flash.len]);
+        };
         events.clearRetainingCapacity();
         try player.takeEvents(&events);
         for (events.items) |e| switch (e) {
@@ -1067,7 +1133,7 @@ fn runOnce(ctx: *main.Ctx, args: []const []const u8) !u8 {
         } else {
             try drawStatus(ctx, &player, flash, &meter, engine.volume(), meter_ticks, if (svc) |sv| sv.session.signedIn() else false);
         }
-        if (player.state().finished) {
+        if (player.state().finished and !feed.busy()) {
             idle_after_finish += 1;
             if (idle_after_finish > 2) break;
         }

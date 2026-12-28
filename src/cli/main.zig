@@ -113,6 +113,7 @@ test {
     _ = args_mod;
     _ = cmd_config;
     _ = cmd_play;
+    _ = @import("scan.zig");
     _ = term;
     _ = cmd_auth;
     _ = cmd_library;
