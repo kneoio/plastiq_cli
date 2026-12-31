@@ -714,13 +714,13 @@ fn chooseSource(ctx: *main.Ctx, svc: *services.Services, player: ?*core.player.P
             const rows: usize = 14;
             const first = if (sel >= rows) sel + 1 - rows else 0;
             try ctx.out.writeAll("\x1b[H\x1b[J");
-            try ctx.out.writeAll("Choose source\r\n\r\nCloud\r\n");
+            try ctx.out.print("{s}\x1b[1;7m Choose source \x1b[0m\r\n\r\n{s}\x1b[1mCloud\x1b[0m\r\n", .{ amber(), amber() });
             for (entries.items, 0..) |e, i| {
-                if (i == 2) try ctx.out.print("\r\nOn this computer: {s}\r\n", .{cwd});
+                if (i == 2) try ctx.out.print("\r\n{s}\x1b[1mOn this computer: {s}\x1b[0m\r\n", .{ amber(), cwd });
                 if (i < first or i >= first + rows) continue;
-                try ctx.out.print("{s} {s}", .{ if (i == sel) ">" else " ", e.label });
+                if (i == sel) try ctx.out.print("{s}\x1b[1;7m> {s}", .{ amber(), e.label }) else try ctx.out.print("  {s}", .{e.label});
                 if (e.kind == .here or e.kind == .folder) try ctx.out.print("  ({d}{s})", .{ e.count, if (counter != null) "…" else "" });
-                try ctx.out.writeAll("\r\n");
+                try ctx.out.writeAll("\x1b[0m\r\n");
             }
             try ctx.out.print("\r\n{s}\r\nup/down move, enter open or play, left back, q quit\r\n", .{note});
             try ctx.out.flush();
