@@ -262,11 +262,11 @@ fn cc(s: []const u8) usize {
     return std.unicode.utf8CountCodepoints(s) catch s.len;
 }
 
-const eq_labels = [core.eq.bands][]const u8{ "31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k" };
-const eq_names = [core.eq.bands][]const u8{ "31 Hz", "62 Hz", "125 Hz", "250 Hz", "500 Hz", "1k Hz", "2k Hz", "4k Hz", "8k Hz", "16k Hz" };
+pub const eq_labels = [core.eq.bands][]const u8{ "31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k" };
+pub const eq_names = [core.eq.bands][]const u8{ "31 Hz", "62 Hz", "125 Hz", "250 Hz", "500 Hz", "1k Hz", "2k Hz", "4k Hz", "8k Hz", "16k Hz" };
 const eq_cell = 6;
 
-fn eqDb(buf: []u8, db: i32) []const u8 {
+pub fn eqDb(buf: []u8, db: i32) []const u8 {
     if (db == 0) return "0";
     return std.fmt.bufPrint(buf, "{s}{d}", .{ if (db < 0) "\u{2212}" else "+", @abs(db) }) catch "";
 }
@@ -279,7 +279,7 @@ fn eqPad(l: *Line, s: []const u8, width: usize) !void {
     for (0..width -| n -| left) |_| try l.text(" ");
 }
 
-fn eqBars(n: usize) []const u8 {
+pub fn eqBars(n: usize) []const u8 {
     return switch (n) {
         0 => "\u{2800}\u{2800}",
         1 => "\u{28C0}\u{28C0}",
@@ -775,7 +775,13 @@ fn chooseSource(ctx: *main.Ctx, svc: *services.Services, player: ?*core.player.P
                             if (was_playing) player.?.togglePause();
                             const quit = try vibe_screen.run(ctx, svc);
                             if (was_playing) player.?.togglePause();
-                            if (quit) return null;
+                            // The volume or equalizer may have changed there.
+                            if (player) |p| {
+                                var now = try saved_state.Saved.load(gpa, ctx.io, ctx.dirs.state);
+                                defer now.deinit();
+                                loadAudio(&now, p.engine);
+                            }
+                            if (quit) return error.Quit;
                             tty = term_mod.Term.enter() catch return error.NoSource;
                         },
                         .up, .folder => {
@@ -932,6 +938,12 @@ pub fn buildItems(ctx: *main.Ctx, opts: Options, out: *std.ArrayList(*core.playe
     return 0;
 }
 
+/// The saved volume and equalizer, shared with the Vibe screen.
+fn loadAudio(saved: *const saved_state.Saved, engine: *core.engine.Engine) void {
+    for (0..core.eq.bands) |i| if (saved.getInt("audio", "equalizer", i)) |g| engine.eq.set(i, g);
+    if (saved.getNum("audio", "volume")) |v| engine.setVolume(@intFromFloat(@max(0, @min(100, v))));
+}
+
 fn saveState(saved: *saved_state.Saved, p: *core.player.Player, engine: *core.engine.Engine, source_key: []const u8) void {
     const cur = p.current() orelse return;
     const st = p.state();
@@ -1010,6 +1022,7 @@ fn runOnce(ctx: *main.Ctx, args: []const []const u8) !u8 {
                 try ctx.err.writeAll("usage: plastiq play [folder|file|mixpla]\n");
                 return 2;
             } else try gpa.dupe(u8, "mixpla:all"),
+            error.Quit => return 0,
             else => return e,
         } orelse return 0;
         const one = try gpa.alloc([]const u8, 1);
@@ -1043,8 +1056,7 @@ fn runOnce(ctx: *main.Ctx, args: []const []const u8) !u8 {
         return 1;
     };
     try engine.startThread();
-    for (0..core.eq.bands) |i| if (saved.getInt("audio", "equalizer", i)) |g| engine.eq.set(i, g);
-    if (saved.getNum("audio", "volume")) |v| engine.setVolume(@intFromFloat(@max(0, @min(100, v))));
+    loadAudio(&saved, engine);
 
     var player = core.player.Player.init(gpa, ctx.io, store, engine);
     defer player.deinit();
@@ -1229,7 +1241,10 @@ fn runOnce(ctx: *main.Ctx, args: []const []const u8) !u8 {
                         },
                         'o' => {
                             try ctx.out.writeAll("\r\x1b[J");
-                            const picked = chooseSource(ctx, svc.?, &player) catch null;
+                            const picked = chooseSource(ctx, svc.?, &player) catch |e| blk: {
+                                if (e == error.Quit) quit = true;
+                                break :blk null;
+                            };
                             if (picked) |src| {
                                 pending_switch = src;
                                 quit = true;

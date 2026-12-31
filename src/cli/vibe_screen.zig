@@ -8,7 +8,8 @@ const services = @import("services.zig");
 const saved_state = @import("saved_state.zig");
 const Gps = @import("gps.zig").Gps;
 const spin_frames = @import("cmd_play.zig").spin_frames;
-const pillColors = @import("cmd_play.zig").pillColors;
+const cmd_play = @import("cmd_play.zig");
+const pillColors = cmd_play.pillColors;
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -282,6 +283,39 @@ const Playlist = struct {
 
 const Field = struct { key: []const u8, input: TextInput };
 
+/// The volume and equalizer, saved where the player keeps them.
+const Sound = struct {
+    volume: u32 = 100,
+    gains: [core.eq.bands]i32 = @splat(0),
+
+    fn load(ctx: *main.Ctx) Sound {
+        var self = Sound{};
+        var saved = saved_state.Saved.load(ctx.gpa, ctx.io, ctx.dirs.state) catch return self;
+        defer saved.deinit();
+        for (&self.gains, 0..) |*g, i| g.* = std.math.clamp(saved.getInt("audio", "equalizer", i) orelse 0, -core.eq.max_db, core.eq.max_db);
+        if (saved.getNum("audio", "volume")) |x| self.volume = @intFromFloat(@max(0, @min(100, x)));
+        return self;
+    }
+
+    fn save(self: Sound, ctx: *main.Ctx) void {
+        var saved = saved_state.Saved.load(ctx.gpa, ctx.io, ctx.dirs.state) catch return;
+        defer saved.deinit();
+        saved.setNum("audio", "volume", self.volume) catch return;
+        saved.setInts("audio", "equalizer", &self.gains) catch return;
+        saved.save() catch {};
+    }
+
+    fn apply(self: Sound, audio: *Audio) void {
+        const e = audio.engine orelse return;
+        e.setVolume(self.volume);
+        for (self.gains, 0..) |g, i| e.eq.set(i, g);
+    }
+
+    fn step(self: *Sound, band: usize, by: i32) void {
+        self.gains[band] = std.math.clamp(self.gains[band] + by, -core.eq.max_db, core.eq.max_db);
+    }
+};
+
 const Screen = struct {
     ctx: *main.Ctx,
     svc: *services.Services,
@@ -293,6 +327,8 @@ const Screen = struct {
     vibes_path: []const u8,
     /// Set when the user leaves with ctrl+c.
     quit_app: bool = false,
+    /// Set when the user leaves a running vibe to choose another source.
+    open_source: bool = false,
 
     fn api(self: *Screen) core.party.Api {
         return .{ .gpa = self.ctx.gpa, .http = self.svc.http, .base = self.svc.loaded.effective.jesoos_base };
@@ -485,7 +521,7 @@ const Screen = struct {
         var running = self.isAlive(keep.allocator());
         // Rows: the running vibe when there is one, the wish, the name, the saved vibes.
         var focus: usize = 0;
-        while (!self.quit_app) {
+        while (!self.quit_app and !self.open_source) {
             var arena_state = std.heap.ArenaAllocator.init(gpa);
             defer arena_state.deinit();
             const arena = arena_state.allocator();
@@ -543,7 +579,7 @@ const Screen = struct {
                             const v = vibes[focus - first - 2];
                             try self.startVibe(arena, v);
                         }
-                        if (!self.quit_app) running = self.isAlive(arena);
+                        if (!self.quit_app and !self.open_source) running = self.isAlive(arena);
                     } else if (focus >= first + 2 and k.matches('d', .{ .ctrl = true })) {
                         try core.saved_vibes.remove(arena, self.ctx.io, self.vibes_path, focus - first - 2);
                     } else if (focus == first) {
@@ -647,7 +683,7 @@ const Screen = struct {
 
         // The fields, then the start line.
         var focus: usize = fields.items.len;
-        while (!self.quit_app) {
+        while (!self.quit_app and !self.open_source) {
             const win = try self.begin();
             var row = try self.put(win, 0, "Vibe", bold) + 1;
             for (facts.items) |f| row = try self.put(win, row, f, .{});
@@ -738,6 +774,29 @@ const Screen = struct {
         return Audio.start(self.ctx, self.svc, url);
     }
 
+    /// The player's equalizer, drawn from `row`.
+    fn equalizer(self: *Screen, win: vaxis.Window, row: u16, gains: [core.eq.bands]i32, sel: usize) !void {
+        const fa = self.frame.allocator();
+        const amber: vaxis.Style = .{ .fg = .{ .rgb = .{ 255, 176, 0 } } };
+        var nb: [16]u8 = undefined;
+        _ = try self.put(win, row, try std.fmt.allocPrint(fa, "Equalizer  {s}  {s} dB", .{ cmd_play.eq_names[sel], cmd_play.eqDb(&nb, gains[sel]) }), amber);
+        for (0..core.eq.bands) |i| {
+            const style: vaxis.Style = if (i == sel) amber else dim;
+            const col: u16 = @intCast(i * 6);
+            if (col + 6 > win.width) break;
+            const h: usize = @intCast(gains[i] + core.eq.max_db);
+            for (0..6) |j| {
+                const y: u16 = row + 1 + @as(u16, @intCast(j));
+                if (y < win.height) _ = win.print(&.{.{ .text = cmd_play.eqBars(@min(4, h -| (5 - j) * 4)), .style = style }}, .{ .row_offset = y, .col_offset = col + 2, .wrap = .none });
+            }
+            var db: [16]u8 = undefined;
+            const value = try fa.dupe(u8, cmd_play.eqDb(&db, gains[i]));
+            if (row + 7 < win.height) _ = win.print(&.{.{ .text = cmd_play.eq_labels[i], .style = style }}, .{ .row_offset = row + 7, .col_offset = col + 2, .wrap = .none });
+            if (row + 8 < win.height) _ = win.print(&.{.{ .text = value, .style = style }}, .{ .row_offset = row + 8, .col_offset = col + 2, .wrap = .none });
+        }
+        _ = try self.put(win, row + 9, "\u{2190}/\u{2192} band \u{00B7} \u{2191}/\u{2193} level \u{00B7} 0 reset \u{00B7} e/esc done", dim);
+    }
+
     /// The running vibe and what plays in it.
     fn live(self: *Screen, run_: Running) !void {
         const gpa = self.ctx.gpa;
@@ -774,6 +833,11 @@ const Screen = struct {
         var notice: []const u8 = "";
         var ticks: usize = 0;
         var dirty = true;
+        var sound = Sound.load(self.ctx);
+        var eq_open = false;
+        var eq_band: usize = 0;
+        var log_open = false;
+        var buffering_since: ?usize = null;
         // Leaving waits for requests in flight, which can take seconds on a
         // poor line: the sound stops and the screen says so first.
         defer if (self.quit_app) self.leaving(&audio);
@@ -792,6 +856,7 @@ const Screen = struct {
             if (want_sound and !paused) if (timeline) |t| if (t.status != .warming_up) {
                 want_sound = false;
                 audio = try self.startAudio(run_.url);
+                sound.apply(&audio);
                 dirty = true;
             };
             if (paused and ticks > 0 and ticks % alive_ticks == 0) {
@@ -804,6 +869,14 @@ const Screen = struct {
             }
             const busy = !paused and (timeline == null or timeline.?.status == .warming_up or
                 if (audio.engine) |e| e.snapshot().buffering else false);
+            const starved = !paused and if (audio.engine) |e| e.snapshot().buffering else false;
+            if (starved and buffering_since == null) {
+                buffering_since = ticks;
+                self.svc.log.add("Vibe buffering", .{});
+            } else if (!starved) if (buffering_since) |since| {
+                self.svc.log.add("Vibe buffering over after {d} s", .{(ticks - since) * tick_ms / 1000});
+                buffering_since = null;
+            };
             // The sound note and the spinner change on their own.
             if (dirty or ticks % 10 == 0 or (busy and ticks % 2 == 0)) {
                 dirty = false;
@@ -831,7 +904,7 @@ const Screen = struct {
                 if (!paused) if (audio.buffered()) |frames| {
                     var bar: [bar_cells * 3]u8 = undefined;
                     const secs = @as(f64, @floatFromInt(frames)) / core.pcm.rate;
-                    const shown = try std.fmt.allocPrint(fa, "Buffer {s} {d:.1} s", .{ bufferBar(&bar, frames), secs });
+                    const shown = try std.fmt.allocPrint(fa, "Buffer {s} {d:.1} s   vol {d}%", .{ bufferBar(&bar, frames), secs, sound.volume });
                     // Amber under 3 s: a short stall of the line is then heard.
                     row = try self.put(win, row, shown, if (frames < 3 * core.pcm.rate) .{ .fg = .{ .rgb = .{ 255, 176, 0 } } } else dim);
                 };
@@ -861,10 +934,22 @@ const Screen = struct {
                 row = try self.put(win, row + 1, gps_line, dim);
                 if (typing) row = try self.input(win, row, "lat lon speed (km/h)", &reading, true);
 
+                if (eq_open) {
+                    try self.equalizer(win, row + 2, sound.gains, eq_band);
+                } else if (log_open) {
+                    const lines = try self.svc.log.tail(fa, 5);
+                    var at = row + 2;
+                    if (lines.len == 0) at = try self.put(win, at, "The log is empty.", dim);
+                    for (lines) |l| at = try self.put(win, at, l, dim);
+                }
+
                 const foot = if (confirm_stop) "Stop the vibe? It ends for good and can't be resumed. y/n" else notice;
-                _ = try self.put(win, win.height -| 3, foot, dim);
-                const help = if (typing) "enter send it (empty: GPS off), esc cancel" else try std.fmt.allocPrint(fa, "ctrl+p {s}, ctrl+s stop, g drive, f drive speed, l type GPS, esc back, q quit", .{if (paused) "resume" else "pause"});
-                _ = win.print(&.{.{ .text = help, .style = dim }}, .{ .row_offset = win.height -| 1, .wrap = .none });
+                _ = try self.put(win, win.height -| 4, foot, dim);
+                const help = if (typing) [2][]const u8{ "", "enter send it (empty: GPS off), esc cancel" } else [2][]const u8{
+                    try std.fmt.allocPrint(fa, "space {s} \u{00B7} \u{2191}/\u{2193} volume \u{00B7} e eq \u{00B7} o open \u{00B7} l log \u{00B7} q quit", .{if (paused) "resume" else "pause"}),
+                    "ctrl+s stop \u{00B7} g drive \u{00B7} f drive speed \u{00B7} t type GPS \u{00B7} esc back",
+                };
+                for (help, 0..) |text, i| _ = win.print(&.{.{ .text = text, .style = dim }}, .{ .row_offset = win.height -| (2 - @as(u16, @intCast(i))), .wrap = .none });
                 try self.end();
             }
 
@@ -889,13 +974,35 @@ const Screen = struct {
                                 state.enter(try contents(self.frame.allocator(), &reading));
                                 typing = false;
                             } else try typeKey(&reading, k);
+                        } else if (eq_open and (k.matches(vaxis.Key.escape, .{}) or k.matches('e', .{}))) {
+                            eq_open = false;
+                        } else if (eq_open and (k.matches(vaxis.Key.left, .{}) or k.matches(vaxis.Key.right, .{}))) {
+                            eq_band = (eq_band + @as(usize, if (k.matches(vaxis.Key.left, .{})) core.eq.bands - 1 else 1)) % core.eq.bands;
+                        } else if (k.matches(vaxis.Key.up, .{}) or k.matches(vaxis.Key.down, .{})) {
+                            const up = k.matches(vaxis.Key.up, .{});
+                            if (eq_open) sound.step(eq_band, if (up) 1 else -1) else sound.volume = if (up) @min(100, sound.volume + 5) else sound.volume -| 5;
+                            sound.apply(&audio);
+                            sound.save(self.ctx);
+                        } else if (eq_open and k.matches('0', .{})) {
+                            sound.gains = @splat(0);
+                            sound.apply(&audio);
+                            sound.save(self.ctx);
+                        } else if (k.matches('e', .{})) {
+                            eq_open = true;
+                        } else if (k.matches('o', .{})) {
+                            self.open_source = true;
+                            self.leaving(&audio);
+                            return;
+                        } else if (k.matches('l', .{})) {
+                            log_open = !log_open;
+                            eq_open = false;
                         } else if (k.matches('g', .{}) or k.matches('f', .{})) {
                             const state = gps.lock();
                             defer gps.unlock();
                             if (k.matches('g', .{})) state.toggleEmulator() else state.nextFactor();
                         } else if (k.matches('q', .{})) {
                             self.quit_app = true;
-                        } else if (k.matches('l', .{})) {
+                        } else if (k.matches('t', .{})) {
                             reading.clearAndFree();
                             typing = true;
                         } else if (k.matches(vaxis.Key.escape, .{})) {
@@ -903,7 +1010,7 @@ const Screen = struct {
                             return;
                         } else if (k.matches('s', .{ .ctrl = true })) {
                             confirm_stop = true;
-                        } else if (k.matches('p', .{ .ctrl = true })) {
+                        } else if (k.matches('p', .{ .ctrl = true }) or k.matches(' ', .{})) {
                             var arena = std.heap.ArenaAllocator.init(gpa);
                             defer arena.deinit();
                             var a = self.api();
