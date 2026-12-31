@@ -15,6 +15,7 @@ pub const song_filter = @import("song_filter.zig");
 pub const cloud_api = @import("cloud_api.zig");
 pub const party = @import("party.zig");
 pub const saved_vibes = @import("saved_vibes.zig");
+pub const trip = @import("trip.zig");
 pub const party_timeline = @import("party_timeline.zig");
 pub const mix_log = @import("mix_log.zig");
 pub const mix_transition = @import("mix_transition.zig");
@@ -57,5 +58,6 @@ test {
     _ = cloud_store;
     _ = session;
     _ = transition_manager;
+    _ = trip;
     _ = mix_backend;
 }

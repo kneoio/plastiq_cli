@@ -6,6 +6,7 @@ const core = @import("plastiq_core");
 const main = @import("main.zig");
 const services = @import("services.zig");
 const saved_state = @import("saved_state.zig");
+const Gps = @import("gps.zig").Gps;
 const spin_frames = @import("cmd_play.zig").spin_frames;
 
 const Allocator = std.mem.Allocator;
@@ -678,6 +679,12 @@ const Screen = struct {
         var playlist = Playlist{ .ctx = self.ctx, .svc = self.svc, .url = run_.url };
         playlist.thread = try std.Thread.spawn(.{}, Playlist.run, .{&playlist});
         defer playlist.stop();
+        var gps = Gps{ .ctx = self.ctx, .svc = self.svc };
+        gps.thread = try std.Thread.spawn(.{}, Gps.run, .{&gps});
+        defer gps.stop();
+        var reading = TextInput.init(gpa);
+        defer reading.deinit();
+        var typing = false;
         var seen: std.ArrayList(tl_mod.Song) = .empty;
         defer {
             for (seen.items) |s| {
@@ -698,6 +705,7 @@ const Screen = struct {
         var ticks: usize = 0;
         var dirty = true;
         while (!self.quit_app) {
+            gps.paused.store(paused, .release);
             if (playlist.take()) |body| {
                 defer gpa.free(body);
                 _ = keep.reset(.retain_capacity);
@@ -769,9 +777,17 @@ const Screen = struct {
                     if (f.matched < total) row = try self.put(win, row, try std.fmt.allocPrint(fa, "Songs matching your music: {d} of {d}", .{ f.matched, total }), dim);
                 }
 
+                const gps_line = blk: {
+                    const state = gps.lock();
+                    defer gps.unlock();
+                    break :blk try state.line(fa);
+                };
+                row = try self.put(win, row + 1, gps_line, dim);
+                if (typing) row = try self.input(win, row, "lat lon speed (km/h)", &reading, true);
+
                 const foot = if (confirm_stop) "Stop the vibe? It ends for good and can't be resumed. y/n" else notice;
                 _ = try self.put(win, win.height -| 3, foot, dim);
-                const help = try std.fmt.allocPrint(fa, "ctrl+p {s}, ctrl+s stop, esc back", .{if (paused) "resume" else "pause"});
+                const help = if (typing) "enter send it (empty: GPS off), esc cancel" else try std.fmt.allocPrint(fa, "ctrl+p {s}, ctrl+s stop, g drive, f drive speed, l type GPS, esc back", .{if (paused) "resume" else "pause"});
                 _ = win.print(&.{.{ .text = help, .style = dim }}, .{ .row_offset = win.height -| 1, .wrap = .none });
                 try self.end();
             }
@@ -780,7 +796,7 @@ const Screen = struct {
                 dirty = true;
                 switch (event) {
                     .winsize => |ws| try self.resize(ws),
-                    .paste => |t| gpa.free(t),
+                    .paste => |t| if (typing) try self.typePaste(&reading, t) else gpa.free(t),
                     .key_press => |k| {
                         notice = "";
                         if (k.matches('c', .{ .ctrl = true })) {
@@ -788,6 +804,22 @@ const Screen = struct {
                         } else if (confirm_stop) {
                             confirm_stop = false;
                             if (k.matches('y', .{})) return self.stopVibe(&audio);
+                        } else if (typing) {
+                            if (k.matches(vaxis.Key.escape, .{})) {
+                                typing = false;
+                            } else if (k.matches(vaxis.Key.enter, .{})) {
+                                const state = gps.lock();
+                                defer gps.unlock();
+                                state.enter(try contents(self.frame.allocator(), &reading));
+                                typing = false;
+                            } else try typeKey(&reading, k);
+                        } else if (k.matches('g', .{}) or k.matches('f', .{})) {
+                            const state = gps.lock();
+                            defer gps.unlock();
+                            if (k.matches('g', .{})) state.toggleEmulator() else state.nextFactor();
+                        } else if (k.matches('l', .{})) {
+                            reading.clearAndFree();
+                            typing = true;
                         } else if (k.matches(vaxis.Key.escape, .{})) {
                             try self.waiting("Leaving the vibe...", 0);
                             return;

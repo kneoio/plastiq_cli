@@ -32,6 +32,8 @@ Pick "Vibe" on the "Choose source" screen (`o` while playing). Describe the mood
 
 While the vibe runs the screen shows its status and the song with its genres. `ctrl+p` pauses and resumes the vibe on the server, `ctrl+s` stops it for good, `esc` leaves it running without sound. Music that was playing pauses while the Vibe screen is open. The sound needs `ffmpeg`; on Windows `ctrl+f` installs it with winget when it is missing.
 
+While a vibe runs you can send it a phone's GPS reading, for vibes that use it (a wish such as "I'm traveling from Lisbon to Leiria"): `l` types `lat lon speed`, `g` runs a built-in drive from Lisbon to Leiria, `f` runs it 1, 5 or 10 times faster. The reading is sent every 20 seconds while the running vibe is on the screen.
+
 While playing music: space pause, n/p skip, left/right seek, up/down volume, s shuffle, r repeat, m mixing, q quit.
 
 ## Build

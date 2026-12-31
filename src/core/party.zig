@@ -2,6 +2,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const json = std.json;
 const http = @import("http.zig");
+const trip = @import("trip.zig");
 
 /// The most a preset file may hold.
 pub const max_body = 16 * 1024;
@@ -173,6 +174,14 @@ pub const Api = struct {
             return e;
         };
         return s.endedReason == null;
+    }
+
+    /// Where the listener is now, for the DJ; a 404 means no vibe runs.
+    pub fn location(self: *Api, token: []const u8, fix: trip.Fix) !void {
+        var arena = std.heap.ArenaAllocator.init(self.gpa);
+        defer arena.deinit();
+        var buf: [128]u8 = undefined;
+        try self.call(void, arena.allocator(), "/ots/location", token, try trip.body(&buf, fix));
     }
 
     /// The party's playlist text. The server answers a playlist with 404 and a
