@@ -2,6 +2,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const json = std.json;
 const models = @import("models.zig");
+const pcm = @import("pcm.zig");
 
 /// The song tag before a song's first chunk.
 pub const Tag = struct {
@@ -54,6 +55,8 @@ pub const Timeline = struct {
     first_segment_ms: ?i64 = null,
     /// The end of the last segment: the live edge.
     edge_ms: ?i64 = null,
+    /// The estimated length of the whole vibe; the server revises it as songs start.
+    duration_ms: ?i64 = null,
     songs: []const Song = &.{},
     tags: []const Tag = &.{},
     /// A playlist without a status comes from an older server: it is running.
@@ -67,6 +70,65 @@ pub const Timeline = struct {
         return null;
     }
 };
+
+/// Where the listener is on the playlist's clock. The playlist only says where
+/// its live edge is, and the sound only how many frames were heard, so the date
+/// of the first frame is worked out from the two. The time shown never goes back.
+pub const Heard = struct {
+    origin_ms: ?i64 = null,
+    shown_ms: ?i64 = null,
+
+    /// A new sound starts its frames at zero again.
+    pub fn restart(self: *Heard) void {
+        self.origin_ms = null;
+    }
+
+    /// Call with a freshly read playlist and the frames downloaded so far.
+    pub fn anchor(self: *Heard, edge_ms: i64, ready: u64) void {
+        if (ready == 0) return;
+        const estimate = edge_ms - frameMs(ready);
+        // The download trails the edge, so the lowest estimate is the closest;
+        // one far later means the stream skipped ahead.
+        const old = self.origin_ms orelse estimate;
+        self.origin_ms = if (estimate > old + 10_000) estimate else @min(old, estimate);
+    }
+
+    pub fn follow(self: *Heard, heard: u64) void {
+        if (self.origin_ms) |o| self.advance(o + frameMs(heard));
+    }
+
+    pub fn advance(self: *Heard, to_ms: i64) void {
+        self.shown_ms = @max(self.shown_ms orelse to_ms, to_ms);
+    }
+
+    fn frameMs(frames: u64) i64 {
+        return @intCast(frames * 1000 / pcm.rate);
+    }
+};
+
+test "the heard time follows the sound and never goes back" {
+    var h = Heard{};
+    h.follow(100);
+    try std.testing.expectEqual(@as(?i64, null), h.shown_ms);
+    h.anchor(100_000, 0);
+    try std.testing.expectEqual(@as(?i64, null), h.origin_ms);
+    h.anchor(100_000, pcm.rate * 6);
+    h.follow(pcm.rate);
+    try std.testing.expectEqual(@as(?i64, 95_000), h.shown_ms);
+    // The playlist moved on and nothing new was downloaded yet.
+    h.anchor(103_000, pcm.rate * 6);
+    h.follow(pcm.rate * 2);
+    try std.testing.expectEqual(@as(?i64, 96_000), h.shown_ms);
+    // A better estimate is earlier: the time waits instead of stepping back.
+    h.anchor(103_000, pcm.rate * 11);
+    h.follow(pcm.rate * 3);
+    try std.testing.expectEqual(@as(?i64, 96_000), h.shown_ms);
+    // Resumed: the new sound counts from zero.
+    h.restart();
+    h.anchor(200_000, pcm.rate * 6);
+    h.follow(0);
+    try std.testing.expectEqual(@as(?i64, 194_000), h.shown_ms);
+}
 
 /// Milliseconds since the epoch of an ISO 8601 date such as
 /// 2026-12-18T17:21:34.250Z or 2026-12-18T19:21:34+02:00; null when it is not one.
@@ -147,10 +209,10 @@ const Attrs = struct {
     }
 };
 
-const Custom = struct { startDate: ?[]const u8 = null, status: ?[]const u8 = null };
+const Custom = struct { startDate: ?[]const u8 = null, status: ?[]const u8 = null, durationSec: ?i64 = null };
 
 /// The timeline in a party playlist's text. Songs come from the DATERANGE
-/// lines, one per ID; the party's length is not in the playlist.
+/// lines, one per ID.
 pub fn parse(arena: Allocator, body: []const u8) !Timeline {
     var tl = Timeline{};
     var songs: std.ArrayList(Song) = .empty;
@@ -164,6 +226,9 @@ pub fn parse(arena: Allocator, body: []const u8) !Timeline {
         if (std.mem.startsWith(u8, line, "#EXT-X-CUSTOM-PARTY:")) {
             const c = json.parseFromSliceLeaky(Custom, arena, line["#EXT-X-CUSTOM-PARTY:".len..], .{ .ignore_unknown_fields = true }) catch continue;
             if (c.startDate) |d| tl.start_ms = parseDate(d);
+            if (c.durationSec) |d| if (d > 0) {
+                tl.duration_ms = d *| 1000;
+            };
             if (c.status) |s| {
                 tl.status = if (std.mem.eql(u8, s, "warming_up")) .warming_up else if (std.mem.eql(u8, s, "finished")) .finished else .running;
             }
@@ -385,6 +450,11 @@ test "a party playlist" {
     try std.testing.expectEqualStrings("Rock", tagAt(seen.items, t0 + 1000).?.genres[0]);
     try std.testing.expect((try parse(a, "#EXTM3U\n#EXT-X-ENDLIST\n")).ended);
     try std.testing.expect((try parse(a, "#EXTM3U\n")).status == .running);
+    try std.testing.expectEqual(@as(?i64, null), tl.duration_ms);
+    const long = try parse(a, "#EXT-X-CUSTOM-PARTY:{\"startDate\":null,\"durationSec\":3600,\"status\":\"running\"}\n");
+    try std.testing.expectEqual(@as(?i64, 3_600_000), long.duration_ms);
+    const none = try parse(a, "#EXT-X-CUSTOM-PARTY:{\"startDate\":null,\"durationSec\":null,\"status\":\"warming_up\"}\n");
+    try std.testing.expect(none.duration_ms == null and none.status == .warming_up);
 }
 
 test "a song's labels keep their colours, with tempo, key and mood after them" {

@@ -108,25 +108,45 @@ fn musicLines(arena: Allocator, music: std.json.Value, out: *std.ArrayList([]con
     if (avoid.len > 0) try out.append(arena, try std.fmt.allocPrint(arena, "  Left out: {s}", .{avoid}));
 }
 
-const bar_cells = 8;
+const buffer_cells = 8;
 /// Half a second of sound for each half of a Braille cell: the bar is full at 8 s.
-const bar_step = core.pcm.rate / 2;
+const buffer_step = core.pcm.rate / 2;
+/// The vibe and the trip take longer, so their bars are wider.
+const progress_cells = 16;
 
-/// The sound downloaded and not yet heard, as a Braille bar.
-fn bufferBar(out: *[bar_cells * 3]u8, frames: u64) []const u8 {
-    const steps: u64 = @min(bar_cells * 2, (frames + bar_step / 2) / bar_step);
-    for (0..bar_cells) |i| {
+/// A Braille bar with `steps` half cells filled.
+fn brailleBar(comptime cells: usize, out: *[cells * 3]u8, steps: u64) []const u8 {
+    for (0..cells) |i| {
         const cp: u21 = if (steps >= i * 2 + 2) 0x28FF else if (steps == i * 2 + 1) 0x2847 else 0x28C0;
         _ = std.unicode.utf8Encode(cp, out[i * 3 ..][0..3]) catch unreachable;
     }
     return out;
 }
 
+/// The sound downloaded and not yet heard.
+fn bufferBar(out: *[buffer_cells * 3]u8, frames: u64) []const u8 {
+    return brailleBar(buffer_cells, out, (frames + buffer_step / 2) / buffer_step);
+}
+
+/// How much of `total` is done; full only at its end.
+fn progressBar(out: *[progress_cells * 3]u8, done: f64, total: f64) []const u8 {
+    const part = if (total > 0) std.math.clamp(done / total, 0, 1) else 0;
+    return brailleBar(progress_cells, out, @intFromFloat(part * progress_cells * 2));
+}
+
 test "the buffer bar fills by half cells and stops at full" {
-    var out: [bar_cells * 3]u8 = undefined;
+    var out: [buffer_cells * 3]u8 = undefined;
     try std.testing.expectEqualStrings("⣀⣀⣀⣀⣀⣀⣀⣀", bufferBar(&out, 0));
-    try std.testing.expectEqualStrings("⣿⡇⣀⣀⣀⣀⣀⣀", bufferBar(&out, bar_step * 3));
-    try std.testing.expectEqualStrings("⣿⣿⣿⣿⣿⣿⣿⣿", bufferBar(&out, bar_step * 40));
+    try std.testing.expectEqualStrings("⣿⡇⣀⣀⣀⣀⣀⣀", bufferBar(&out, buffer_step * 3));
+    try std.testing.expectEqualStrings("⣿⣿⣿⣿⣿⣿⣿⣿", bufferBar(&out, buffer_step * 40));
+}
+
+test "the progress bar is full only at the end" {
+    var out: [progress_cells * 3]u8 = undefined;
+    try std.testing.expectEqualStrings("⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀", progressBar(&out, 0, 60));
+    try std.testing.expectEqualStrings("⣿⣿⣿⣿⣿⣿⣿⣿⣀⣀⣀⣀⣀⣀⣀⣀", progressBar(&out, 30, 60));
+    try std.testing.expectEqualStrings("⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡇", progressBar(&out, 59.9, 60));
+    try std.testing.expectEqualStrings("⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿", progressBar(&out, 90, 60));
 }
 
 /// The party stream through ffmpeg and the sound device.
@@ -827,6 +847,7 @@ const Screen = struct {
         var keep = std.heap.ArenaAllocator.init(gpa);
         defer keep.deinit();
         var timeline: ?tl_mod.Timeline = null;
+        var heard = tl_mod.Heard{};
 
         var paused = false;
         var confirm_stop = false;
@@ -843,6 +864,7 @@ const Screen = struct {
         defer if (self.quit_app) self.leaving(&audio);
         while (!self.quit_app) {
             gps.paused.store(paused, .release);
+            var fresh = false;
             if (playlist.take()) |body| {
                 defer gpa.free(body);
                 _ = keep.reset(.retain_capacity);
@@ -851,13 +873,23 @@ const Screen = struct {
                     try tl_mod.remember(gpa, &seen, t);
                     try tl_mod.rememberTags(gpa, &tags, t);
                 }
+                fresh = true;
                 dirty = true;
             }
             if (want_sound and !paused) if (timeline) |t| if (t.status != .warming_up) {
                 want_sound = false;
                 audio = try self.startAudio(run_.url);
+                heard.restart();
                 sound.apply(&audio);
                 dirty = true;
+            };
+            if (!paused and !want_sound) if (timeline) |t| if (t.edge_ms) |edge| {
+                if (audio.buffered()) |frames| {
+                    const played = if (audio.engine.?.snapshot().audible) |a| a.frame else 0;
+                    // `frames` is what is left of the download after `played`.
+                    if (fresh) heard.anchor(edge, played + frames);
+                    heard.follow(played);
+                } else heard.advance(edge); // No sound to follow.
             };
             if (paused and ticks > 0 and ticks % alive_ticks == 0) {
                 var arena = std.heap.ArenaAllocator.init(gpa);
@@ -895,47 +927,58 @@ const Screen = struct {
                 } else "Waiting for the vibe...";
                 var line = try std.fmt.allocPrint(fa, "{s}", .{status});
                 if (timeline) |t| {
-                    if (t.start_ms != null and t.edge_ms != null) line = try std.fmt.allocPrint(fa, "{s}  {s}", .{ line, try mmss(fa, t.edge_ms.? - t.start_ms.?) });
+                    if (t.duration_ms == null) if (t.start_ms) |start| if (heard.shown_ms) |at| {
+                        line = try std.fmt.allocPrint(fa, "{s}  {s}", .{ line, try mmss(fa, at - start) });
+                    };
                     const note = audio.note();
                     if (!paused and note.len > 0) line = try std.fmt.allocPrint(fa, "{s}  ({s})", .{ line, note });
                 }
                 if (busy) line = try std.fmt.allocPrint(fa, "{s} {s}", .{ spin_frames[(ticks / 2) % spin_frames.len], line });
                 row = try self.put(win, row, line, .{});
+                if (timeline) |t| if (t.start_ms) |start| if (t.duration_ms) |total| if (heard.shown_ms) |at| {
+                    var bar: [progress_cells * 3]u8 = undefined;
+                    const done = std.math.clamp(at - start, 0, total);
+                    row = try self.put(win, row, try std.fmt.allocPrint(fa, "Vibe   {s} {s} / {s}", .{ progressBar(&bar, @floatFromInt(done), @floatFromInt(total)), try mmss(fa, done), try mmss(fa, total) }), .{});
+                };
                 if (!paused) if (audio.buffered()) |frames| {
-                    var bar: [bar_cells * 3]u8 = undefined;
+                    var bar: [buffer_cells * 3]u8 = undefined;
                     const secs = @as(f64, @floatFromInt(frames)) / core.pcm.rate;
                     const shown = try std.fmt.allocPrint(fa, "Buffer {s} {d:.1} s   vol {d}%", .{ bufferBar(&bar, frames), secs, sound.volume });
                     // Amber under 3 s: a short stall of the line is then heard.
                     row = try self.put(win, row, shown, if (frames < 3 * core.pcm.rate) .{ .fg = .{ .rgb = .{ 255, 176, 0 } } } else dim);
                 };
-                if (timeline) |t| if (t.edge_ms) |edge| {
+                if (heard.shown_ms) |at| {
                     var i = seen.items.len;
                     while (i > 0) {
                         i -= 1;
                         const s = seen.items[i];
-                        if (edge < s.start_ms or edge >= s.end()) continue;
-                        row = try self.put(win, row, try std.fmt.allocPrint(fa, "{s}{s}{s}  {s} / {s}", .{ s.title, if (s.artist.len > 0) " - " else "", s.artist, try mmss(fa, edge - s.start_ms), try mmss(fa, s.duration_ms) }), bold);
+                        if (at < s.start_ms or at >= s.end()) continue;
+                        row = try self.put(win, row, try std.fmt.allocPrint(fa, "{s}{s}{s}  {s} / {s}", .{ s.title, if (s.artist.len > 0) " - " else "", s.artist, try mmss(fa, at - s.start_ms), try mmss(fa, s.duration_ms) }), bold);
                         break;
                     }
-                    if (tl_mod.tagAt(tags.items, edge)) |tag| {
+                    if (tl_mod.tagAt(tags.items, at)) |tag| {
                         row = try self.pills(win, row, tag.chips);
                     }
-                };
+                }
                 if (run_.fit) |f| {
                     const total = f.matched + f.fitting + f.unanalysed + f.clashing;
                     if (f.matched < total) row = try self.put(win, row, try std.fmt.allocPrint(fa, "Songs matching your music: {d} of {d}", .{ f.matched, total }), dim);
                 }
 
-                const gps_line = blk: {
+                const gps_line, const drive = blk: {
                     const state = gps.lock();
                     defer gps.unlock();
-                    break :blk try state.line(fa);
+                    break :blk .{ try state.line(fa), state.progress() };
                 };
                 row = try self.put(win, row + 1, gps_line, dim);
+                if (drive) |d| {
+                    var bar: [progress_cells * 3]u8 = undefined;
+                    row = try self.put(win, row, try std.fmt.allocPrint(fa, "Trip   {s} {s} \u{2192} {s}  {d:.0} of {d:.0} km, near {s}", .{ progressBar(&bar, d.done_km, d.total_km), core.trip.origin, core.trip.destination, d.done_km, d.total_km, d.near }), .{});
+                }
                 if (typing) row = try self.input(win, row, "lat lon speed (km/h)", &reading, true);
 
                 if (eq_open) {
-                    try self.equalizer(win, row + 2, sound.gains, eq_band);
+                    try self.equalizer(win, row + 1, sound.gains, eq_band);
                 } else if (log_open) {
                     const lines = try self.svc.log.tail(fa, 5);
                     var at = row + 2;

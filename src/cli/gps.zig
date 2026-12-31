@@ -69,6 +69,11 @@ pub const State = struct {
         return fix;
     }
 
+    /// The drive's progress; null without one, as a typed position has no destination.
+    pub fn progress(self: *const State) ?trip.Progress {
+        return if (self.source == .emulator) trip.progress(self.driven) else null;
+    }
+
     /// The line shown on the screen.
     pub fn line(self: *const State, arena: std.mem.Allocator) ![]const u8 {
         var out: std.Io.Writer.Allocating = .init(arena);

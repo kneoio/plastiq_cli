@@ -14,6 +14,8 @@ const Leg = struct {
     lat: f64,
     lon: f64,
     name: []const u8,
+    /// The town at the leg's end.
+    place: []const u8,
     minutes: f64,
     speed_kmh: f64,
     /// No GPS on this leg: nothing is sent.
@@ -24,17 +26,17 @@ const start_lat = 38.7139;
 const start_lon = -9.1394;
 
 const legs = [_]Leg{
-    .{ .lat = 38.7600, .lon = -9.1565, .name = "Lisbon city", .minutes = 12, .speed_kmh = 18 },
-    .{ .lat = 38.7600, .lon = -9.1565, .name = "stopped in Lisbon", .minutes = 4, .speed_kmh = 0 },
-    .{ .lat = 38.8970, .lon = -9.0390, .name = "A1 to Alverca", .minutes = 12, .speed_kmh = 90 },
-    .{ .lat = 38.9550, .lon = -8.9890, .name = "A1 to Vila Franca de Xira", .minutes = 5, .speed_kmh = 100 },
-    .{ .lat = 39.1340, .lon = -8.8960, .name = "A1 to Aveiras", .minutes = 11, .speed_kmh = 118 },
-    .{ .lat = 39.1340, .lon = -8.8960, .name = "service area at Aveiras", .minutes = 8, .speed_kmh = 0 },
-    .{ .lat = 39.2360, .lon = -8.6850, .name = "A1 to Santarem", .minutes = 12, .speed_kmh = 120 },
-    .{ .lat = 39.4790, .lon = -8.5940, .name = "towards Torres Novas", .minutes = 15, .speed_kmh = 115, .lost = true },
-    .{ .lat = 39.6300, .lon = -8.6730, .name = "A1 to Fatima", .minutes = 11, .speed_kmh = 110 },
-    .{ .lat = 39.7380, .lon = -8.7950, .name = "towards Leiria", .minutes = 12, .speed_kmh = 95 },
-    .{ .lat = 39.7443, .lon = -8.8072, .name = "Leiria city", .minutes = 8, .speed_kmh = 14 },
+    .{ .lat = 38.7600, .lon = -9.1565, .name = "Lisbon city", .place = "Lisbon", .minutes = 12, .speed_kmh = 18 },
+    .{ .lat = 38.7600, .lon = -9.1565, .name = "stopped in Lisbon", .place = "Lisbon", .minutes = 4, .speed_kmh = 0 },
+    .{ .lat = 38.8970, .lon = -9.0390, .name = "A1 to Alverca", .place = "Alverca", .minutes = 12, .speed_kmh = 90 },
+    .{ .lat = 38.9550, .lon = -8.9890, .name = "A1 to Vila Franca de Xira", .place = "Vila Franca de Xira", .minutes = 5, .speed_kmh = 100 },
+    .{ .lat = 39.1340, .lon = -8.8960, .name = "A1 to Aveiras", .place = "Aveiras", .minutes = 11, .speed_kmh = 118 },
+    .{ .lat = 39.1340, .lon = -8.8960, .name = "service area at Aveiras", .place = "Aveiras", .minutes = 8, .speed_kmh = 0 },
+    .{ .lat = 39.2360, .lon = -8.6850, .name = "A1 to Santarem", .place = "Santarem", .minutes = 12, .speed_kmh = 120 },
+    .{ .lat = 39.4790, .lon = -8.5940, .name = "towards Torres Novas", .place = "Torres Novas", .minutes = 15, .speed_kmh = 115, .lost = true },
+    .{ .lat = 39.6300, .lon = -8.6730, .name = "A1 to Fatima", .place = "Fatima", .minutes = 11, .speed_kmh = 110 },
+    .{ .lat = 39.7380, .lon = -8.7950, .name = "towards Leiria", .place = "Leiria", .minutes = 12, .speed_kmh = 95 },
+    .{ .lat = 39.7443, .lon = -8.8072, .name = "Leiria city", .place = "Leiria", .minutes = 8, .speed_kmh = 14 },
 };
 
 pub const Point = struct {
@@ -66,6 +68,67 @@ pub fn at(seconds: f64) Point {
     return .{ .name = "arrived in Leiria", .fix = .{ .lat = lat, .lon = lon, .speed_kmh = 0 } };
 }
 
+pub const origin = "Lisbon";
+pub const destination = "Leiria";
+
+pub const Progress = struct {
+    done_km: f64,
+    total_km: f64,
+    /// The town of the route nearest to the car.
+    near: []const u8,
+};
+
+const Spot = struct { lat: f64, lon: f64 };
+
+/// Kilometres between two points near each other.
+fn km(a: Spot, b: Spot) f64 {
+    const north = (b.lat - a.lat) * 111.2;
+    const east = (b.lon - a.lon) * 111.2 * @cos((a.lat + b.lat) / 2 * std.math.pi / 180.0);
+    return std.math.hypot(north, east);
+}
+
+/// How far along the route the car is `seconds` after it left. While the GPS is
+/// lost it stays where the last reading was.
+pub fn progress(seconds: f64) Progress {
+    var here = Spot{ .lat = start_lat, .lon = start_lon };
+    var done: f64 = 0;
+    var total: f64 = 0;
+    var left = @max(seconds, 0);
+    var from = here;
+    var moving = true;
+    for (legs) |leg| {
+        const to = Spot{ .lat = leg.lat, .lon = leg.lon };
+        const way = km(from, to);
+        total += way;
+        if (moving) {
+            const length = leg.minutes * 60;
+            if (left >= length) {
+                left -= length;
+                here = to;
+                done += way;
+            } else {
+                moving = false;
+                if (!leg.lost) {
+                    const part = left / length;
+                    here = .{ .lat = from.lat + (to.lat - from.lat) * part, .lon = from.lon + (to.lon - from.lon) * part };
+                    done += way * part;
+                }
+            }
+        }
+        from = to;
+    }
+    var near: []const u8 = origin;
+    var best = km(here, .{ .lat = start_lat, .lon = start_lon });
+    for (legs) |leg| {
+        const d = km(here, .{ .lat = leg.lat, .lon = leg.lon });
+        if (d < best) {
+            best = d;
+            near = leg.place;
+        }
+    }
+    return .{ .done_km = done, .total_km = total, .near = near };
+}
+
 /// "lat lon [speed in km/h]", separated by spaces or commas.
 pub fn parse(text: []const u8) !Fix {
     var it = std.mem.tokenizeAny(u8, text, " ,\t");
@@ -93,6 +156,20 @@ test "the drive starts slow, stops, loses GPS and ends in Leiria" {
     const end = at(10 * 3600);
     try std.testing.expectEqualStrings("arrived in Leiria", end.name);
     try std.testing.expectApproxEqAbs(@as(f64, 39.7443), end.fix.?.lat, 0.0001);
+}
+
+test "progress along the drive" {
+    const start = progress(0);
+    try std.testing.expectEqual(@as(f64, 0), start.done_km);
+    try std.testing.expectEqualStrings("Lisbon", start.near);
+    try std.testing.expect(start.total_km > 100 and start.total_km < 180);
+    try std.testing.expectEqual(progress(12 * 60).done_km, progress(15 * 60).done_km);
+    // The GPS is lost from the 64th to the 79th minute.
+    try std.testing.expectEqual(progress(64 * 60).done_km, progress(78 * 60).done_km);
+    try std.testing.expectEqualStrings("Santarem", progress(70 * 60).near);
+    const end = progress(10 * 3600);
+    try std.testing.expectEqual(end.total_km, end.done_km);
+    try std.testing.expectEqualStrings("Leiria", end.near);
 }
 
 test "typed readings" {
