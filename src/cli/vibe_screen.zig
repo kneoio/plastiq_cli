@@ -774,6 +774,9 @@ const Screen = struct {
         var notice: []const u8 = "";
         var ticks: usize = 0;
         var dirty = true;
+        // Leaving waits for requests in flight, which can take seconds on a
+        // poor line: the sound stops and the screen says so first.
+        defer if (self.quit_app) self.leaving(&audio);
         while (!self.quit_app) {
             gps.paused.store(paused, .release);
             if (playlist.take()) |body| {
@@ -896,7 +899,7 @@ const Screen = struct {
                             reading.clearAndFree();
                             typing = true;
                         } else if (k.matches(vaxis.Key.escape, .{})) {
-                            try self.waiting("Leaving the vibe...", 0);
+                            self.leaving(&audio);
                             return;
                         } else if (k.matches('s', .{ .ctrl = true })) {
                             confirm_stop = true;
@@ -944,6 +947,11 @@ const Screen = struct {
             ticks += 1;
             self.ctx.io.sleep(.fromMilliseconds(tick_ms), .awake) catch {};
         }
+    }
+
+    fn leaving(self: *Screen, audio: *Audio) void {
+        audio.close();
+        self.waiting("Leaving the vibe...", 0) catch {};
     }
 
     fn stopVibe(self: *Screen, audio: *Audio) !void {
