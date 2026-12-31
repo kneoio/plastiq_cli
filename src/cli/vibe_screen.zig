@@ -55,6 +55,21 @@ test "clean drops escape sequences and keeps lines" {
     try std.testing.expectEqualStrings("a [2J\nb é", try clean(arena.allocator(), "a\x1b[2J\nb é"));
 }
 
+/// A quick refusal comes with a code and no reason.
+fn rejection(category: ?[]const u8) []const u8 {
+    const code = category orelse return "";
+    const texts = [_][2][]const u8{
+        .{ "not_event", "It does not read as a wish for music or an event." },
+        .{ "garbled", "It could not be understood." },
+        .{ "abusive", "It reads as abusive." },
+        .{ "illegal", "It asks for something that is not allowed." },
+        .{ "spam", "It reads as an ad." },
+        .{ "jailbreak", "It reads as an instruction to the system." },
+    };
+    for (texts) |t| if (std.mem.eql(u8, code, t[0])) return t[1];
+    return "";
+}
+
 fn mmss(arena: Allocator, ms: i64) ![]const u8 {
     const total: u64 = @intCast(@divTrunc(@max(ms, 0), 1000));
     return std.fmt.allocPrint(arena, "{d}:{d:0>2}", .{ total / 60, total % 60 });
@@ -514,7 +529,8 @@ const Screen = struct {
     /// Asks the DJ about the wish; an accepted one is shown to start.
     fn ask(self: *Screen, arena: Allocator, text: []const u8) !void {
         var a = self.api();
-        var spin = Spin{ .screen = self, .text = "Asking the DJ..." };
+        const wish = try std.fmt.allocPrint(arena, "Your wish: {s}", .{text});
+        var spin = Spin{ .screen = self, .text = try std.mem.concat(arena, u8, &.{ "Asking the DJ...\n\n", wish }) };
         defer spin.stop();
         try spin.start();
         const result = if (self.token(arena)) |t| a.assess(arena, t, text) else |e| e;
@@ -525,6 +541,7 @@ const Screen = struct {
         switch (answer.verdict) {
             .allow => {},
             .clarify => {
+                try lines.append(arena, wish);
                 try lines.append(arena, "The DJ needs more.");
                 try lines.append(arena, answer.reason);
                 for (answer.add) |s| try lines.append(arena, try std.fmt.allocPrint(arena, "Add: {s}", .{s}));
@@ -532,8 +549,9 @@ const Screen = struct {
                 return self.message(lines.items);
             },
             .reject => {
+                try lines.append(arena, wish);
                 try lines.append(arena, "The DJ did not accept the wish.");
-                try lines.append(arena, answer.reason);
+                try lines.append(arena, if (answer.reason.len > 0) answer.reason else rejection(answer.category));
                 return self.message(lines.items);
             },
         }
@@ -568,6 +586,7 @@ const Screen = struct {
             try fields.append(gpa, .{ .key = v.key_ptr.*, .input = in });
         }
         var facts: std.ArrayList([]const u8) = .empty;
+        try facts.append(arena, try std.fmt.allocPrint(arena, "Your wish: {s}", .{found.text}));
         try facts.append(arena, try std.fmt.allocPrint(arena, "Accepted by DJ {s}", .{found.djName}));
         try facts.append(arena, if (found.public) "Public" else "Personal");
         if (found.public) try facts.append(arena, licence_note);
