@@ -656,6 +656,16 @@ fn dropEmpty(gpa: std.mem.Allocator, entries: *std.ArrayList(Entry), sel: *usize
     }
 }
 
+/// The Android app's colors for the same sources.
+fn sourceColor(kind: @FieldType(Entry, "kind")) []const u8 {
+    const rgb = truecolor();
+    return switch (kind) {
+        .cloud => if (rgb) "\x1b[38;2;169;128;239m" else "\x1b[38;5;141m",
+        .vibe => if (rgb) "\x1b[38;2;179;107;255m" else "\x1b[38;5;135m",
+        .here, .up, .folder => if (rgb) "\x1b[38;2;255;71;87m" else "\x1b[38;5;203m",
+    };
+}
+
 const SignedOutChoice = enum { sign_in, folder, quit };
 
 fn askSignedOut(ctx: *main.Ctx) !SignedOutChoice {
@@ -717,11 +727,12 @@ fn chooseSource(ctx: *main.Ctx, svc: *services.Services, player: ?*core.player.P
             const rows: usize = 14;
             const first = if (sel >= rows) sel + 1 - rows else 0;
             try ctx.out.writeAll("\x1b[H\x1b[J");
-            try ctx.out.print("{s}\x1b[1;7m Choose source \x1b[0m\r\n\r\n{s}\x1b[1mCloud\x1b[0m\r\n", .{ amber(), amber() });
+            const grey = if (truecolor()) "\x1b[38;2;162;164;171m" else "\x1b[38;5;248m";
+            try ctx.out.print("{s}\x1b[1;7m Choose source \x1b[0m\r\n\r\n{s}\x1b[1mCloud\x1b[0m\r\n", .{ grey, sourceColor(.cloud) });
             for (entries.items, 0..) |e, i| {
-                if (i == 2) try ctx.out.print("\r\n{s}\x1b[1mOn this computer: {s}\x1b[0m\r\n", .{ amber(), cwd });
+                if (i == 2) try ctx.out.print("\r\n{s}\x1b[1mOn this computer: {s}\x1b[0m\r\n", .{ sourceColor(.folder), cwd });
                 if (i < first or i >= first + rows) continue;
-                if (i == sel) try ctx.out.print("{s}\x1b[1;7m> {s}", .{ amber(), e.label }) else try ctx.out.print("  {s}", .{e.label});
+                if (i == sel) try ctx.out.print("{s}\x1b[1;7m> {s}", .{ sourceColor(e.kind), e.label }) else try ctx.out.print("{s}  {s}", .{ sourceColor(e.kind), e.label });
                 if (e.kind == .here or e.kind == .folder) try ctx.out.print("  ({d}{s})", .{ e.count, if (counter != null) "…" else "" });
                 try ctx.out.writeAll("\x1b[0m\r\n");
             }
