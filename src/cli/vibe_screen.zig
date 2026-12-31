@@ -887,7 +887,8 @@ const Screen = struct {
                 if (audio.buffered()) |frames| {
                     const played = if (audio.engine.?.snapshot().audible) |a| a.frame else 0;
                     // `frames` is what is left of the download after `played`.
-                    if (fresh) heard.anchor(edge, played + frames);
+                    const settled = heard.settled(played + frames, ticks * tick_ms);
+                    if (fresh and settled) heard.anchor(edge, played + frames);
                     heard.follow(played);
                 } else heard.advance(edge); // No sound to follow.
             };

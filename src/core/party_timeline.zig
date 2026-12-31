@@ -77,10 +77,29 @@ pub const Timeline = struct {
 pub const Heard = struct {
     origin_ms: ?i64 = null,
     shown_ms: ?i64 = null,
+    ready: u64 = 0,
+    /// When the sound's first frames came, and when more last came.
+    began_ms: ?u64 = null,
+    grew_ms: u64 = 0,
+    anchors: u8 = 0,
 
     /// A new sound starts its frames at zero again.
     pub fn restart(self: *Heard) void {
-        self.origin_ms = null;
+        self.* = .{ .shown_ms = self.shown_ms };
+    }
+
+    /// Call often. True once a new sound's opening download is over, or has
+    /// gone on so long that it will not be waited for: only then does the
+    /// download end close to the live edge.
+    pub fn settled(self: *Heard, ready: u64, now_ms: u64) bool {
+        if (ready == 0) return false;
+        const began = self.began_ms orelse now_ms;
+        self.began_ms = began;
+        if (ready != self.ready) {
+            self.ready = ready;
+            self.grew_ms = now_ms;
+        }
+        return now_ms - self.grew_ms >= 500 or now_ms - began >= 5000;
     }
 
     /// Call with a freshly read playlist and the frames downloaded so far.
@@ -91,9 +110,12 @@ pub const Heard = struct {
         // one far later means the stream skipped ahead.
         const old = self.origin_ms orelse estimate;
         self.origin_ms = if (estimate > old + 10_000) estimate else @min(old, estimate);
+        self.anchors +|= 1;
     }
 
     pub fn follow(self: *Heard, heard: u64) void {
+        // One estimate can be a chunk late, listed but not downloaded yet.
+        if (self.anchors < 2) return;
         if (self.origin_ms) |o| self.advance(o + frameMs(heard));
     }
 
@@ -106,12 +128,28 @@ pub const Heard = struct {
     }
 };
 
+test "a new sound is placed only after its opening download" {
+    var h = Heard{};
+    try std.testing.expect(!h.settled(0, 0));
+    try std.testing.expect(!h.settled(pcm.rate, 100));
+    try std.testing.expect(!h.settled(pcm.rate * 4, 400));
+    try std.testing.expect(!h.settled(pcm.rate * 4, 800));
+    try std.testing.expect(h.settled(pcm.rate * 4, 900));
+    // A download that never pauses is not waited for.
+    h.restart();
+    for (1..100) |i| try std.testing.expect(!h.settled(i, i * 50));
+    try std.testing.expect(h.settled(100, 5050));
+}
+
 test "the heard time follows the sound and never goes back" {
     var h = Heard{};
     h.follow(100);
     try std.testing.expectEqual(@as(?i64, null), h.shown_ms);
     h.anchor(100_000, 0);
     try std.testing.expectEqual(@as(?i64, null), h.origin_ms);
+    h.anchor(100_000, pcm.rate * 4);
+    h.follow(pcm.rate);
+    try std.testing.expectEqual(@as(?i64, null), h.shown_ms);
     h.anchor(100_000, pcm.rate * 6);
     h.follow(pcm.rate);
     try std.testing.expectEqual(@as(?i64, 95_000), h.shown_ms);
@@ -125,6 +163,7 @@ test "the heard time follows the sound and never goes back" {
     try std.testing.expectEqual(@as(?i64, 96_000), h.shown_ms);
     // Resumed: the new sound counts from zero.
     h.restart();
+    h.anchor(200_000, pcm.rate * 6);
     h.anchor(200_000, pcm.rate * 6);
     h.follow(0);
     try std.testing.expectEqual(@as(?i64, 194_000), h.shown_ms);
