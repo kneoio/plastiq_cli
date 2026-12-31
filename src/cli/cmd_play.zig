@@ -215,16 +215,19 @@ fn blend(c: core.models.Rgba) [3]u8 {
     return .{ @intCast(@as(u32, c.r) * a / 255), @intCast(@as(u32, c.g) * a / 255), @intCast(@as(u32, c.b) * a / 255) };
 }
 
+/// A label's background and text colour; gray when it has none of its own.
+pub fn pillColors(color: ?core.models.Rgba, font: ?core.models.Rgba) struct { bg: [3]u8, fg: [3]u8 } {
+    const c = color orelse return .{ .bg = .{ 45, 45, 45 }, .fg = .{ 200, 200, 200 } };
+    const bg = blend(c);
+    const fg: [3]u8 = if (font) |f| .{ f.r, f.g, f.b } else if ((@as(u32, bg[0]) * 299 + @as(u32, bg[1]) * 587 + @as(u32, bg[2]) * 114) / 1000 < 128) .{ 255, 255, 255 } else .{ 0, 0, 0 };
+    return .{ .bg = bg, .fg = fg };
+}
+
 fn pill(line: *Line, name: []const u8, color: ?core.models.Rgba, font: ?core.models.Rgba) !void {
     if (line.room() < name.len + 3) return;
     var b: [96]u8 = undefined;
-    if (color) |c| {
-        const bg = blend(c);
-        const fg: [3]u8 = if (font) |f| .{ f.r, f.g, f.b } else if ((@as(u32, bg[0]) * 299 + @as(u32, bg[1]) * 587 + @as(u32, bg[2]) * 114) / 1000 < 128) .{ 255, 255, 255 } else .{ 0, 0, 0 };
-        try line.raw(std.fmt.bufPrint(&b, "\x1b[48;2;{d};{d};{d}m\x1b[38;2;{d};{d};{d}m", .{ bg[0], bg[1], bg[2], fg[0], fg[1], fg[2] }) catch "");
-    } else {
-        try line.raw("\x1b[48;2;45;45;45m\x1b[38;2;200;200;200m");
-    }
+    const c = pillColors(color, font);
+    try line.raw(std.fmt.bufPrint(&b, "\x1b[48;2;{d};{d};{d}m\x1b[38;2;{d};{d};{d}m", .{ c.bg[0], c.bg[1], c.bg[2], c.fg[0], c.fg[1], c.fg[2] }) catch "");
     try line.text(" ");
     try line.text(name);
     try line.text(" ");

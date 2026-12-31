@@ -8,6 +8,7 @@ const services = @import("services.zig");
 const saved_state = @import("saved_state.zig");
 const Gps = @import("gps.zig").Gps;
 const spin_frames = @import("cmd_play.zig").spin_frames;
+const pillColors = @import("cmd_play.zig").pillColors;
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -106,6 +107,27 @@ fn musicLines(arena: Allocator, music: std.json.Value, out: *std.ArrayList([]con
     if (avoid.len > 0) try out.append(arena, try std.fmt.allocPrint(arena, "  Left out: {s}", .{avoid}));
 }
 
+const bar_cells = 8;
+/// Half a second of sound for each half of a Braille cell: the bar is full at 8 s.
+const bar_step = core.pcm.rate / 2;
+
+/// The sound downloaded and not yet heard, as a Braille bar.
+fn bufferBar(out: *[bar_cells * 3]u8, frames: u64) []const u8 {
+    const steps: u64 = @min(bar_cells * 2, (frames + bar_step / 2) / bar_step);
+    for (0..bar_cells) |i| {
+        const cp: u21 = if (steps >= i * 2 + 2) 0x28FF else if (steps == i * 2 + 1) 0x2847 else 0x28C0;
+        _ = std.unicode.utf8Encode(cp, out[i * 3 ..][0..3]) catch unreachable;
+    }
+    return out;
+}
+
+test "the buffer bar fills by half cells and stops at full" {
+    var out: [bar_cells * 3]u8 = undefined;
+    try std.testing.expectEqualStrings("⣀⣀⣀⣀⣀⣀⣀⣀", bufferBar(&out, 0));
+    try std.testing.expectEqualStrings("⣿⡇⣀⣀⣀⣀⣀⣀", bufferBar(&out, bar_step * 3));
+    try std.testing.expectEqualStrings("⣿⣿⣿⣿⣿⣿⣿⣿", bufferBar(&out, bar_step * 40));
+}
+
 /// The party stream through ffmpeg and the sound device.
 const Audio = struct {
     store: ?*core.pcm_store.Store = null,
@@ -168,6 +190,15 @@ const Audio = struct {
             .exited => |code| code == 0,
             else => false,
         };
+    }
+
+    /// Frames downloaded and not yet heard; null when there is no sound to fill.
+    fn buffered(self: *Audio) ?u64 {
+        const e = self.engine orelse return null;
+        const s = self.source orelse return null;
+        if (s.hasFailed()) return null;
+        const heard = if (e.snapshot().audible) |a| a.frame else 0;
+        return s.readyFrames() -| heard;
     }
 
     fn note(self: *Audio) []const u8 {
@@ -292,6 +323,25 @@ const Screen = struct {
         return r.row + 1;
     }
 
+    /// The song's labels in their colours, wrapped to the window.
+    fn pills(self: *Screen, win: vaxis.Window, start: u16, chips: []const core.models.CloudTag) !u16 {
+        var row = start;
+        var col: u16 = 0;
+        for (chips) |chip| {
+            if (row >= win.height) break;
+            const text = try std.fmt.allocPrint(self.frame.allocator(), " {s} ", .{try clean(self.frame.allocator(), chip.name)});
+            const width = win.gwidth(text);
+            if (col > 0 and col + width > win.width) {
+                row += 1;
+                col = 0;
+            }
+            const c = pillColors(chip.color, chip.font_color);
+            _ = win.print(&.{.{ .text = text, .style = .{ .bg = .{ .rgb = c.bg }, .fg = .{ .rgb = c.fg } } }}, .{ .row_offset = row, .col_offset = col, .wrap = .none });
+            col +|= width + 1;
+        }
+        return if (col > 0) row + 1 else row;
+    }
+
     /// A labelled input line; the focused one shows the cursor.
     fn input(self: *Screen, win: vaxis.Window, row: u16, label: []const u8, in: *TextInput, focused: bool) !u16 {
         if (row >= win.height) return row;
@@ -337,11 +387,11 @@ const Screen = struct {
             const win = try self.begin();
             var row = try self.put(win, 0, "Vibe", bold) + 1;
             for (lines) |l| row = try self.put(win, row, l, .{});
-            _ = try self.put(win, row + 1, "press enter to go back", dim);
+            _ = try self.put(win, row + 1, "press enter to go back, q quit", dim);
             try self.end();
             switch (try self.loop.nextEvent()) {
                 .key_press => |k| {
-                    if (k.matches('c', .{ .ctrl = true })) self.quit_app = true;
+                    if (k.matches('c', .{ .ctrl = true }) or k.matches('q', .{})) self.quit_app = true;
                     if (self.quit_app or k.matches(vaxis.Key.enter, .{}) or k.matches(vaxis.Key.escape, .{})) return;
                 },
                 .winsize => |ws| try self.resize(ws),
@@ -463,14 +513,15 @@ const Screen = struct {
                     row += 1;
                 }
             }
-            _ = try self.put(win, win.height -| 1, "enter choose, up/down move, ctrl+d delete saved, esc back", dim);
+            _ = try self.put(win, win.height -| 1, if (focus == first or focus == first + 1) "enter choose, up/down move, ctrl+d delete saved, esc back" else "enter choose, up/down move, ctrl+d delete saved, esc back, q quit", dim);
             try self.end();
 
             switch (try self.loop.nextEvent()) {
                 .winsize => |ws| try self.resize(ws),
                 .paste => |t| if (focus == first) try self.typePaste(&wish, t) else if (focus == first + 1) try self.typePaste(&name, t) else gpa.free(t),
                 .key_press => |k| {
-                    if (k.matches('c', .{ .ctrl = true })) {
+                    const typing_here = focus == first or focus == first + 1;
+                    if (k.matches('c', .{ .ctrl = true }) or (!typing_here and k.matches('q', .{}))) {
                         self.quit_app = true;
                     } else if (k.matches(vaxis.Key.escape, .{})) {
                         try self.saveCallName(try contents(arena, &name));
@@ -492,7 +543,7 @@ const Screen = struct {
                             const v = vibes[focus - first - 2];
                             try self.startVibe(arena, v);
                         }
-                        running = self.isAlive(arena);
+                        if (!self.quit_app) running = self.isAlive(arena);
                     } else if (focus >= first + 2 and k.matches('d', .{ .ctrl = true })) {
                         try core.saved_vibes.remove(arena, self.ctx.io, self.vibes_path, focus - first - 2);
                     } else if (focus == first) {
@@ -607,14 +658,14 @@ const Screen = struct {
                 row = try self.input(win, row, label, &f.input, focus == i);
             }
             _ = try self.put(win, row + 1, if (focus == fields.items.len) "> Start vibe" else "  Start vibe", if (focus == fields.items.len) marked else bold);
-            _ = try self.put(win, win.height -| 1, "enter next or start, up/down move, esc back", dim);
+            _ = try self.put(win, win.height -| 1, if (focus < fields.items.len) "enter next or start, up/down move, esc back" else "enter next or start, up/down move, esc back, q quit", dim);
             try self.end();
 
             switch (try self.loop.nextEvent()) {
                 .winsize => |ws| try self.resize(ws),
                 .paste => |t| if (focus < fields.items.len) try self.typePaste(&fields.items[focus].input, t) else gpa.free(t),
                 .key_press => |k| {
-                    if (k.matches('c', .{ .ctrl = true })) {
+                    if (k.matches('c', .{ .ctrl = true }) or (focus == fields.items.len and k.matches('q', .{}))) {
                         self.quit_app = true;
                     } else if (k.matches(vaxis.Key.escape, .{})) {
                         return;
@@ -774,6 +825,13 @@ const Screen = struct {
                 }
                 if (busy) line = try std.fmt.allocPrint(fa, "{s} {s}", .{ spin_frames[(ticks / 2) % spin_frames.len], line });
                 row = try self.put(win, row, line, .{});
+                if (!paused) if (audio.buffered()) |frames| {
+                    var bar: [bar_cells * 3]u8 = undefined;
+                    const secs = @as(f64, @floatFromInt(frames)) / core.pcm.rate;
+                    const shown = try std.fmt.allocPrint(fa, "Buffer {s} {d:.1} s", .{ bufferBar(&bar, frames), secs });
+                    // Amber under 3 s: a short stall of the line is then heard.
+                    row = try self.put(win, row, shown, if (frames < 3 * core.pcm.rate) .{ .fg = .{ .rgb = .{ 255, 176, 0 } } } else dim);
+                };
                 if (timeline) |t| if (t.edge_ms) |edge| {
                     var i = seen.items.len;
                     while (i > 0) {
@@ -784,11 +842,7 @@ const Screen = struct {
                         break;
                     }
                     if (tl_mod.tagAt(tags.items, edge)) |tag| {
-                        var words: std.ArrayList(u8) = .empty;
-                        for ([2][]const []const u8{ tag.genres, tag.labels }) |list| for (list) |g| {
-                            try words.print(fa, "[{s}] ", .{g});
-                        };
-                        if (words.items.len > 0) row = try self.put(win, row, words.items, dim);
+                        row = try self.pills(win, row, tag.chips);
                     }
                 };
                 if (run_.fit) |f| {
@@ -806,7 +860,7 @@ const Screen = struct {
 
                 const foot = if (confirm_stop) "Stop the vibe? It ends for good and can't be resumed. y/n" else notice;
                 _ = try self.put(win, win.height -| 3, foot, dim);
-                const help = if (typing) "enter send it (empty: GPS off), esc cancel" else try std.fmt.allocPrint(fa, "ctrl+p {s}, ctrl+s stop, g drive, f drive speed, l type GPS, esc back", .{if (paused) "resume" else "pause"});
+                const help = if (typing) "enter send it (empty: GPS off), esc cancel" else try std.fmt.allocPrint(fa, "ctrl+p {s}, ctrl+s stop, g drive, f drive speed, l type GPS, esc back, q quit", .{if (paused) "resume" else "pause"});
                 _ = win.print(&.{.{ .text = help, .style = dim }}, .{ .row_offset = win.height -| 1, .wrap = .none });
                 try self.end();
             }
@@ -836,6 +890,8 @@ const Screen = struct {
                             const state = gps.lock();
                             defer gps.unlock();
                             if (k.matches('g', .{})) state.toggleEmulator() else state.nextFactor();
+                        } else if (k.matches('q', .{})) {
+                            self.quit_app = true;
                         } else if (k.matches('l', .{})) {
                             reading.clearAndFree();
                             typing = true;

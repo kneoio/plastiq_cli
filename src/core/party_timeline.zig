@@ -1,6 +1,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const json = std.json;
+const models = @import("models.zig");
 
 /// The song tag before a song's first chunk.
 pub const Tag = struct {
@@ -10,7 +11,29 @@ pub const Tag = struct {
     labels: []const []const u8 = &.{},
     /// When its song starts, on the playlist's clock; 0 until the playlist gives one.
     at_ms: i64 = 0,
+    genreTags: json.Value = .null,
+    labelTags: json.Value = .null,
+    analysis: json.Value = .null,
+    /// The labels to show, as the player draws them: genres, labels, then tempo, key and mood.
+    chips: []const models.CloudTag = &.{},
 };
+
+fn chipsOf(arena: Allocator, t: Tag) ![]const models.CloudTag {
+    var out: std.ArrayList(models.CloudTag) = .empty;
+    for ([2]struct { json.Value, []const []const u8 }{ .{ t.genreTags, t.genres }, .{ t.labelTags, t.labels } }) |pair| {
+        const coloured = try models.cloudTagsOf(arena, pair[0]);
+        if (coloured.len > 0) {
+            try out.appendSlice(arena, coloured);
+        } else for (pair[1]) |name| try out.append(arena, .{ .name = name });
+    }
+    if (models.songInfoFromAnalysis(arena, t.analysis)) |i| {
+        try out.append(arena, .{ .name = try std.fmt.allocPrint(arena, "{d} bpm", .{@as(i64, @intFromFloat(@round(i.bpm)))}) });
+        const key = try std.fmt.allocPrint(arena, "{s} {s} · {s}", .{ i.key, i.scale, i.camelot });
+        try out.append(arena, .{ .name = try std.ascii.allocLowerString(arena, key) });
+        if (i.mood) |m| try out.append(arena, .{ .name = try std.ascii.allocLowerString(arena, m) });
+    }
+    return out.toOwnedSlice(arena);
+}
 
 pub const Status = enum { warming_up, running, finished };
 
@@ -150,7 +173,9 @@ pub fn parse(arena: Allocator, body: []const u8) !Timeline {
             if (tl.first_segment_ms == null) tl.first_segment_ms = parseDate(line["#EXT-X-PROGRAM-DATE-TIME:".len..]);
         } else if (std.mem.startsWith(u8, line, "#EXT-X-CUSTOM-SONG:")) {
             const t = json.parseFromSliceLeaky(Tag, arena, line["#EXT-X-CUSTOM-SONG:".len..], .{ .ignore_unknown_fields = true }) catch continue;
-            try tags.append(arena, t);
+            var tag = t;
+            tag.chips = try chipsOf(arena, t);
+            try tags.append(arena, tag);
             try offsets.append(arena, total_ms);
         } else if (std.mem.startsWith(u8, line, "#EXTINF:")) {
             const rest = line["#EXTINF:".len..];
@@ -201,6 +226,8 @@ pub const SeenTag = struct {
         gpa.free(self.tag.genres);
         for (self.tag.labels) |g| gpa.free(g);
         gpa.free(self.tag.labels);
+        for (self.tag.chips) |c| gpa.free(c.name);
+        gpa.free(self.tag.chips);
     }
 };
 
@@ -213,6 +240,20 @@ fn dupeAll(gpa: Allocator, list: []const []const u8) ![]const []const u8 {
     }
     for (list) |x| {
         out[n] = try gpa.dupe(u8, x);
+        n += 1;
+    }
+    return out;
+}
+
+fn dupeChips(gpa: Allocator, list: []const models.CloudTag) ![]const models.CloudTag {
+    const out = try gpa.alloc(models.CloudTag, list.len);
+    var n: usize = 0;
+    errdefer {
+        for (out[0..n]) |c| gpa.free(c.name);
+        gpa.free(out);
+    }
+    for (list) |c| {
+        out[n] = .{ .name = try gpa.dupe(u8, c.name), .color = c.color, .font_color = c.font_color };
         n += 1;
     }
     return out;
@@ -236,7 +277,9 @@ pub fn rememberTags(gpa: Allocator, seen: *std.ArrayList(SeenTag), tl: Timeline)
             errdefer gpa.free(genres);
             const labels = try dupeAll(gpa, t.labels);
             errdefer gpa.free(labels);
-            try seen.append(gpa, .{ .tag = .{ .title = title, .artist = artist, .genres = genres, .labels = labels, .at_ms = t.at_ms } });
+            const chips = try dupeChips(gpa, t.chips);
+            errdefer gpa.free(chips);
+            try seen.append(gpa, .{ .tag = .{ .title = title, .artist = artist, .genres = genres, .labels = labels, .at_ms = t.at_ms, .chips = chips } });
         }
     }
 }
@@ -342,4 +385,28 @@ test "a party playlist" {
     try std.testing.expectEqualStrings("Rock", tagAt(seen.items, t0 + 1000).?.genres[0]);
     try std.testing.expect((try parse(a, "#EXTM3U\n#EXT-X-ENDLIST\n")).ended);
     try std.testing.expect((try parse(a, "#EXTM3U\n")).status == .running);
+}
+
+test "a song's labels keep their colours, with tempo, key and mood after them" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const body =
+        \\#EXTM3U
+        \\#EXT-X-PROGRAM-DATE-TIME:2026-12-31T21:00:00Z
+        \\#EXT-X-CUSTOM-SONG:{"title":"A","genres":["pop"],"labels":["english"],"genreTags":[{"identifier":"pop","color":"#FFEE00","fontColor":"#000000"}],"analysis":{"bpm":71.99,"key":"C","scale":"minor","top_genres":[{"genre":"Funk / Soul---Soul"}],"moods":{"sad":0.5,"relaxed":0.9}}}
+        \\#EXTINF:2.0,
+        \\seg_0.ts
+    ;
+    const tl = try parse(arena.allocator(), body);
+    const chips = tl.tags[0].chips;
+    try std.testing.expectEqual(@as(usize, 5), chips.len);
+    try std.testing.expectEqual(models.Rgba{ .r = 255, .g = 0xEE, .b = 0, .a = 255 }, chips[0].color.?);
+    try std.testing.expectEqualStrings("english", chips[1].name);
+    try std.testing.expectEqualStrings("72 bpm", chips[2].name);
+    try std.testing.expectEqualStrings("c minor · 5a", chips[3].name);
+    try std.testing.expectEqualStrings("relaxed", chips[4].name);
+    var seen: std.ArrayList(SeenTag) = .empty;
+    defer freeTags(std.testing.allocator, &seen);
+    try rememberTags(std.testing.allocator, &seen, tl);
+    try std.testing.expectEqual(@as(usize, 5), seen.items[0].tag.chips.len);
 }
