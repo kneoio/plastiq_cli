@@ -90,9 +90,11 @@ fn strings(arena: Allocator, object: std.json.Value, key: []const u8) ![]const u
     return out.items;
 }
 
-/// The wished or scripted music, one line per fact.
-fn musicLines(arena: Allocator, music: std.json.Value, out: *std.ArrayList([]const u8)) !void {
-    if (music != .object) return;
+/// The wished or scripted music, one line per fact. The server sends none
+/// when no scene of the event asks for a genre or label.
+fn musicLines(arena: Allocator, music_: ?std.json.Value, out: *std.ArrayList([]const u8)) !void {
+    const music = music_ orelse std.json.Value.null;
+    if (music != .object) return out.append(arena, "Music (from the event): not limited to any genre or label");
     try out.append(arena, if (core.party.fromWish(music)) "Music (from your wish)" else "Music (from the event)");
     const genres = try strings(arena, music, "genreNames");
     const labels = try strings(arena, music, "labelNames");
@@ -106,6 +108,52 @@ fn musicLines(arena: Allocator, music: std.json.Value, out: *std.ArrayList([]con
     }
     const avoid = try strings(arena, music, "avoidMoods");
     if (avoid.len > 0) try out.append(arena, try std.fmt.allocPrint(arena, "  Left out: {s}", .{avoid}));
+    const scenes = music.object.get("scenes") orelse return;
+    if (scenes != .array) return;
+    for (scenes.array.items) |scene| {
+        if (scene != .object) continue;
+        const title = scene.object.get("title") orelse continue;
+        if (title != .string) continue;
+        const of_genres = try strings(arena, scene, "genres");
+        const of_labels = try strings(arena, scene, "labels");
+        try out.append(arena, try std.fmt.allocPrint(arena, "  {s}: {s}{s}{s}", .{ title.string, of_genres, if (of_genres.len > 0 and of_labels.len > 0) ", " else "", of_labels }));
+    }
+}
+
+/// What was decided for a vibe, as the app lists it; one entry per line.
+fn decisionLines(arena: Allocator, running: core.saved_vibes.Running) ![]const []const u8 {
+    const vibe = running.vibe;
+    var out: std.ArrayList([]const u8) = .empty;
+    try out.append(arena, try std.fmt.allocPrint(arena, "Your wish: {s}", .{vibe.text}));
+    if (vibe.stream.len > 0) try out.append(arena, try std.fmt.allocPrint(arena, "Vibe detected: {s}", .{vibe.stream}));
+    var buf: [64]u8 = undefined;
+    var it = vibe.variables.map.iterator();
+    while (it.next()) |v| try out.append(arena, try std.fmt.allocPrint(arena, "  {s}: {s}", .{ core.party.readableName(&buf, v.key_ptr.*), v.value_ptr.* }));
+    try musicLines(arena, vibe.music, &out);
+    const wished = if (vibe.music) |m| core.party.fromWish(m) else false;
+    if (running.saved and !wished) try out.append(arena, "  As of when the DJ accepted the wish.");
+    if (running.fit) |f| {
+        const total = f.matched + f.fitting + f.unanalysed + f.clashing;
+        if (f.matched < total) try out.append(arena, try std.fmt.allocPrint(arena, "Songs matching your music: {d} of {d}", .{ f.matched, total }));
+        if (f.unanalysed > 0) try out.append(arena, try std.fmt.allocPrint(arena, "Songs not analysed yet, which may not fit: {d}", .{f.unanalysed}));
+        if (f.clashing > 0) try out.append(arena, try std.fmt.allocPrint(arena, "Songs that don't fit the mood or tempo: {d}", .{f.clashing}));
+    }
+    return out.items;
+}
+
+test "the decision lists the event's scenes, or says that nothing limits the music" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const music = try std.json.parseFromSliceLeaky(std.json.Value, a,
+        \\{"source":"script","scenes":[{"title":"Road","genres":["pop","rock"],"labels":["summer"]}]}
+    , .{});
+    var lines = try decisionLines(a, .{ .vibe = .{ .text = "viagem", .scriptSlug = "s", .djId = "d", .stream = "Traveling", .music = music }, .started_ms = 0 });
+    try std.testing.expectEqual(@as(usize, 4), lines.len);
+    try std.testing.expectEqualStrings("Vibe detected: Traveling", lines[1]);
+    try std.testing.expectEqualStrings("  Road: pop, rock, summer", lines[3]);
+    lines = try decisionLines(a, .{ .vibe = .{ .text = "viagem", .scriptSlug = "s", .djId = "d" }, .saved = true, .started_ms = 0 });
+    try std.testing.expectEqualStrings("Music (from the event): not limited to any genre or label", lines[1]);
 }
 
 const buffer_cells = 8;
@@ -345,6 +393,7 @@ const Screen = struct {
     /// Holds the current frame's text until the next one is drawn.
     frame: std.heap.ArenaAllocator,
     vibes_path: []const u8,
+    running_path: []const u8,
     /// Set when the user leaves with ctrl+c.
     quit_app: bool = false,
     /// Set when the user leaves a running vibe to choose another source.
@@ -597,7 +646,7 @@ const Screen = struct {
                             focus = first;
                         } else {
                             const v = vibes[focus - first - 2];
-                            try self.startVibe(arena, v);
+                            try self.startVibe(arena, v, true);
                         }
                         if (!self.quit_app and !self.open_source) running = self.isAlive(arena);
                     } else if (focus >= first + 2 and k.matches('d', .{ .ctrl = true })) {
@@ -630,7 +679,8 @@ const Screen = struct {
         spin.stop();
         const playing = answer catch |e| return self.problem(arena, &a, e);
         try self.dropKeys();
-        try self.live(.{ .url = playing.streamUrl });
+        const kept = core.saved_vibes.loadRunning(arena, self.ctx.io, self.running_path);
+        try self.live(.{ .url = playing.streamUrl, .decision = kept });
     }
 
     /// Asks the DJ about the wish; an accepted one is shown to start.
@@ -674,11 +724,12 @@ const Screen = struct {
             .durationMinutes = answer.durationMinutes,
             .music = answer.music,
             .public = answer.public,
-        });
+            .languages = answer.djLanguages,
+        }, answer.reason);
     }
 
     /// What the DJ made of the wish, with the fields open to change.
-    fn review(self: *Screen, arena: Allocator, found: Vibe) !void {
+    fn review(self: *Screen, arena: Allocator, found: Vibe, reason: []const u8) !void {
         const gpa = self.ctx.gpa;
         var fields: std.ArrayList(Field) = .empty;
         defer {
@@ -696,10 +747,12 @@ const Screen = struct {
         try facts.append(arena, try std.fmt.allocPrint(arena, "Your wish: {s}", .{found.text}));
         try facts.append(arena, try std.fmt.allocPrint(arena, "Accepted by DJ {s}", .{found.djName}));
         try facts.append(arena, if (found.public) "Public" else "Personal");
+        if (found.languages.len > 0) try facts.append(arena, try std.fmt.allocPrint(arena, "DJ languages: {s}", .{try std.mem.join(arena, ", ", found.languages)}));
         if (found.public) try facts.append(arena, licence_note);
+        if (reason.len > 0) try facts.append(arena, reason);
         if (found.stream.len > 0) try facts.append(arena, try std.fmt.allocPrint(arena, "Vibe detected: {s}", .{found.stream}));
         if (found.durationMinutes) |m| try facts.append(arena, try std.fmt.allocPrint(arena, "Length: {d} min", .{m}));
-        if (found.music) |m| try musicLines(arena, m, &facts);
+        try musicLines(arena, found.music, &facts);
 
         // The fields, then the start line.
         var focus: usize = fields.items.len;
@@ -738,7 +791,7 @@ const Screen = struct {
                         var variables: std.json.ArrayHashMap([]const u8) = .{};
                         for (fields.items) |*f| try variables.map.put(arena, f.key, try contents(arena, &f.input));
                         chosen.variables = variables;
-                        return self.startVibe(arena, chosen);
+                        return self.startVibe(arena, chosen, false);
                     } else if (focus < fields.items.len) {
                         try typeKey(&fields.items[focus].input, k);
                     }
@@ -747,7 +800,7 @@ const Screen = struct {
         }
     }
 
-    fn startVibe(self: *Screen, arena: Allocator, vibe: Vibe) !void {
+    fn startVibe(self: *Screen, arena: Allocator, vibe: Vibe, saved: bool) !void {
         var a = self.api();
         var spin = Spin{ .screen = self, .text = "Starting your vibe..." };
         defer spin.stop();
@@ -772,21 +825,27 @@ const Screen = struct {
         spin.stop();
         const playing = answer catch |e| return self.problem(arena, &a, e);
         try self.dropKeys();
-        try self.live(.{
-            .url = playing.streamUrl,
-            .dj = if (started.djName.len > 0) started.djName else vibe.djName,
-            .public = vibe.public,
+        const decision = core.saved_vibes.Running{
+            .vibe = vibe,
+            .djName = if (started.djName.len > 0) started.djName else vibe.djName,
             .languages = started.djLanguages,
             .fit = started.music,
-        });
+            .saved = saved,
+            .started_ms = std.Io.Clock.real.now(self.ctx.io).toMilliseconds(),
+        };
+        self.keepRunning(arena, decision);
+        try self.live(.{ .url = playing.streamUrl, .decision = decision });
+    }
+
+    fn keepRunning(self: *Screen, arena: Allocator, running: core.saved_vibes.Running) void {
+        core.saved_vibes.saveRunning(arena, self.ctx.io, self.running_path, running) catch |e|
+            self.svc.log.add("Vibe details not kept: {s}", .{@errorName(e)});
     }
 
     const Running = struct {
         url: []const u8,
-        dj: []const u8 = "",
-        public: ?bool = null,
-        languages: []const []const u8 = &.{},
-        fit: ?core.party.MusicFit = null,
+        /// Null when this computer did not start the vibe.
+        decision: ?core.saved_vibes.Running = null,
     };
 
     fn startAudio(self: *Screen, url: []const u8) !Audio {
@@ -850,6 +909,7 @@ const Screen = struct {
         defer keep.deinit();
         var timeline: ?tl_mod.Timeline = null;
         var heard = tl_mod.Heard{};
+        var decision = run_.decision;
 
         var paused = false;
         var confirm_stop = false;
@@ -872,6 +932,17 @@ const Screen = struct {
                 _ = keep.reset(.retain_capacity);
                 timeline = tl_mod.parse(keep.allocator(), try keep.allocator().dupe(u8, body)) catch null;
                 if (timeline) |t| {
+                    // Another vibe than the one kept, started elsewhere: show none.
+                    if (t.start_ms) |start| if (decision) |d| {
+                        if (!d.isFor(start)) {
+                            decision = null;
+                        } else if (d.show_start_ms == null) {
+                            var arena = std.heap.ArenaAllocator.init(gpa);
+                            defer arena.deinit();
+                            decision.?.show_start_ms = start;
+                            self.keepRunning(arena.allocator(), decision.?);
+                        }
+                    };
                     try tl_mod.remember(gpa, &seen, t);
                     try tl_mod.rememberTags(gpa, &tags, t);
                 }
@@ -917,17 +988,20 @@ const Screen = struct {
                 dirty = false;
                 const win = try self.begin();
                 const fa = self.frame.allocator();
+                const dj = if (decision) |d| d.djName else "";
+                const public: ?bool = if (decision) |d| d.vibe.public else null;
                 const head = try clean(fa, try std.fmt.allocPrint(fa, "Vibe{s}{s}{s}", .{
-                    if (run_.dj.len > 0) "  DJ " else "",
-                    run_.dj,
-                    if (run_.public) |p| (if (p) "  Public" else "  Personal") else "",
+                    if (dj.len > 0) "  DJ " else "",
+                    dj,
+                    if (public) |p| (if (p) "  Public" else "  Personal") else "",
                 }));
                 // The languages the DJ speaks follow the heading, as in the app.
                 const headed = win.print(&.{.{ .text = head, .style = bold }}, .{ .wrap = .word });
-                const languages = try fa.alloc(core.models.CloudTag, run_.languages.len);
-                for (run_.languages, languages) |name, *tag| tag.* = .{ .name = name };
+                const spoken: []const []const u8 = if (decision) |d| d.languages else &.{};
+                const languages = try fa.alloc(core.models.CloudTag, spoken.len);
+                for (spoken, languages) |name, *tag| tag.* = .{ .name = name };
                 var row = try self.pills(win, headed.row, headed.col +| 2, languages);
-                if (run_.public orelse false) row = try self.put(win, row, licence_note, dim);
+                if (public orelse false) row = try self.put(win, row, licence_note, dim);
                 const status: []const u8 = if (paused) "Your vibe is paused" else if (timeline) |t| switch (t.status) {
                     .warming_up => "Your vibe is warming up",
                     .running => if (t.ended) "Your vibe is over" else "Your vibe is on",
@@ -968,11 +1042,6 @@ const Screen = struct {
                         row = try self.pills(win, row, 0, tag.chips);
                     }
                 }
-                if (run_.fit) |f| {
-                    const total = f.matched + f.fitting + f.unanalysed + f.clashing;
-                    if (f.matched < total) row = try self.put(win, row, try std.fmt.allocPrint(fa, "Songs matching your music: {d} of {d}", .{ f.matched, total }), dim);
-                }
-
                 const gps_line, const drive = blk: {
                     const state = gps.lock();
                     defer gps.unlock();
@@ -984,6 +1053,19 @@ const Screen = struct {
                     row = try self.put(win, row, try std.fmt.allocPrint(fa, "Trip   {s} {s} \u{2192} {s}  {d:.0} of {d:.0} km, near {s}", .{ progressBar(&bar, d.done_km, d.total_km), core.trip.origin, core.trip.destination, d.done_km, d.total_km, d.near }), .{});
                 }
                 if (typing) row = try self.input(win, row, "lat lon speed (km/h)", &reading, true);
+
+                // Above the foot, and out of the way of the equalizer and the log.
+                if (!typing and !eq_open and !log_open) if (decision) |d| {
+                    const above = win.child(.{ .height = win.height -| 4 });
+                    var at = row + 1;
+                    for (try decisionLines(fa, d), 0..) |text, i| {
+                        // A long wish stays on one line and leaves room for the rest.
+                        if (i == 0) {
+                            if (at < above.height) _ = above.print(&.{.{ .text = try clean(fa, text), .style = .{} }}, .{ .row_offset = at, .wrap = .none });
+                            at += 1;
+                        } else at = try self.put(above, at, text, .{});
+                    }
+                };
 
                 if (eq_open) {
                     try self.equalizer(win, row + 1, sound.gains, eq_band);
@@ -1154,7 +1236,9 @@ pub fn run(ctx: *main.Ctx, svc: *services.Services) !bool {
 
     const vibes_path = try std.fs.path.join(ctx.gpa, &.{ ctx.dirs.state, "vibes.json" });
     defer ctx.gpa.free(vibes_path);
-    var screen = Screen{ .ctx = ctx, .svc = svc, .vx = &vx, .tty = &tty, .loop = &loop, .frame = std.heap.ArenaAllocator.init(ctx.gpa), .vibes_path = vibes_path };
+    const running_path = try std.fs.path.join(ctx.gpa, &.{ ctx.dirs.state, "running_vibe.json" });
+    defer ctx.gpa.free(running_path);
+    var screen = Screen{ .ctx = ctx, .svc = svc, .vx = &vx, .tty = &tty, .loop = &loop, .frame = std.heap.ArenaAllocator.init(ctx.gpa), .vibes_path = vibes_path, .running_path = running_path };
     defer screen.frame.deinit();
     if (!svc.session.signedIn()) {
         try screen.message(&.{"Sign in to start a vibe (run `plastiq login`)."});
