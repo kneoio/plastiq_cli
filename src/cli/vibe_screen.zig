@@ -379,10 +379,10 @@ const Screen = struct {
         return r.row + 1;
     }
 
-    /// The song's labels in their colours, wrapped to the window.
-    fn pills(self: *Screen, win: vaxis.Window, start: u16, chips: []const core.models.CloudTag) !u16 {
+    /// Labels in their colours from `start`, `from` cells in, wrapped to the window.
+    fn pills(self: *Screen, win: vaxis.Window, start: u16, from: u16, chips: []const core.models.CloudTag) !u16 {
         var row = start;
-        var col: u16 = 0;
+        var col = from;
         for (chips) |chip| {
             if (row >= win.height) break;
             const text = try std.fmt.allocPrint(self.frame.allocator(), " {s} ", .{try clean(self.frame.allocator(), chip.name)});
@@ -776,6 +776,7 @@ const Screen = struct {
             .url = playing.streamUrl,
             .dj = if (started.djName.len > 0) started.djName else vibe.djName,
             .public = vibe.public,
+            .languages = started.djLanguages,
             .fit = started.music,
         });
     }
@@ -784,6 +785,7 @@ const Screen = struct {
         url: []const u8,
         dj: []const u8 = "",
         public: ?bool = null,
+        languages: []const []const u8 = &.{},
         fit: ?core.party.MusicFit = null,
     };
 
@@ -915,11 +917,16 @@ const Screen = struct {
                 dirty = false;
                 const win = try self.begin();
                 const fa = self.frame.allocator();
-                var row = try self.put(win, 0, try std.fmt.allocPrint(fa, "Vibe{s}{s}{s}", .{
+                const head = try clean(fa, try std.fmt.allocPrint(fa, "Vibe{s}{s}{s}", .{
                     if (run_.dj.len > 0) "  DJ " else "",
                     run_.dj,
                     if (run_.public) |p| (if (p) "  Public" else "  Personal") else "",
-                }), bold);
+                }));
+                // The languages the DJ speaks follow the heading, as in the app.
+                const headed = win.print(&.{.{ .text = head, .style = bold }}, .{ .wrap = .word });
+                const languages = try fa.alloc(core.models.CloudTag, run_.languages.len);
+                for (run_.languages, languages) |name, *tag| tag.* = .{ .name = name };
+                var row = try self.pills(win, headed.row, headed.col +| 2, languages);
                 if (run_.public orelse false) row = try self.put(win, row, licence_note, dim);
                 const status: []const u8 = if (paused) "Your vibe is paused" else if (timeline) |t| switch (t.status) {
                     .warming_up => "Your vibe is warming up",
@@ -958,7 +965,7 @@ const Screen = struct {
                         break;
                     }
                     if (tl_mod.tagAt(tags.items, at)) |tag| {
-                        row = try self.pills(win, row, tag.chips);
+                        row = try self.pills(win, row, 0, tag.chips);
                     }
                 }
                 if (run_.fit) |f| {
