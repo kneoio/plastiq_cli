@@ -768,7 +768,11 @@ fn chooseSource(ctx: *main.Ctx, svc: *services.Services, player: ?*core.player.P
                 '\r', '\n' => {
                     const e = entries.items[sel];
                     switch (e.kind) {
-                        .cloud => return try gpa.dupe(u8, "mixpla:all"),
+                        .cloud => {
+                            try ctx.out.writeAll("\x1b[H\x1b[J");
+                            try ctx.out.flush();
+                            return try gpa.dupe(u8, "mixpla:all");
+                        },
                         .here => {
                             if (e.count == 0 and counter == null) {
                                 note = "no audio in this folder";
