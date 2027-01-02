@@ -44,6 +44,14 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: cp zig-out/bin/plastiq.exe dist/plastiq-windows-x86_64.exe
+      - name: Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install innosetup --version=6.4.3 --allow-downgrade -y
+          $version = [regex]::Match((Get-Content build.zig.zon -Raw), '\.version = "([^"]+)"').Groups[1].Value
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$version" packaging\windows\plastiq.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Debian package
         if: runner.os == 'Linux'
         shell: bash
