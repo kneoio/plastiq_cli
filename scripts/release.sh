@@ -11,19 +11,13 @@ mkdir -p "$out"
 build() {
   name=$1
   target=$2
-  exe=$3
   rm -rf zig-out
   zig build -Dtarget="$target" -Doptimize=ReleaseSafe
-  if [ "$exe" = "plastiq.exe" ]; then
-    (cd zig-out/bin && zip -q "../../$out/plastiq-$name.zip" plastiq.exe)
-  else
-    tar -C zig-out/bin -czf "$out/plastiq-$name.tar.gz" plastiq
-  fi
+  tar -C zig-out/bin -czf "$out/plastiq-$name.tar.gz" plastiq
 }
 
-build linux-x86_64 x86_64-linux-gnu.2.31 plastiq
-build linux-aarch64 aarch64-linux-gnu.2.31 plastiq
-build windows-x86_64 x86_64-windows plastiq.exe
+build linux-x86_64 x86_64-linux-gnu.2.31
+build linux-aarch64 aarch64-linux-gnu.2.31
 
 if [ "$(uname -s)" = "Darwin" ]; then
   rm -rf zig-out

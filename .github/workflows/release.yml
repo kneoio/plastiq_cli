@@ -35,15 +35,9 @@ jobs:
         run: |
           mkdir dist
           cd zig-out/bin
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            7z a -tzip ../../dist/plastiq-${{ matrix.name }}.zip plastiq.exe
-          elif [ "${{ runner.os }}" = "macOS" ]; then
+          if [ "${{ runner.os }}" = "macOS" ]; then
             tar -czf ../../dist/plastiq-${{ matrix.name }}.tar.gz plastiq
           fi
-      - name: Windows executable
-        if: runner.os == 'Windows'
-        shell: bash
-        run: cp zig-out/bin/plastiq.exe dist/plastiq-windows-x86_64.exe
       - name: Windows installer
         if: runner.os == 'Windows'
         shell: pwsh
