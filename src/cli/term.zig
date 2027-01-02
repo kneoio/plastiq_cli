@@ -119,6 +119,12 @@ pub fn setupConsole() u32 {
     return prev;
 }
 
+/// The console's code page is shared with other programs, which can change it while we run.
+pub fn keepUtf8() void {
+    if (builtin.os.tag != .windows) return;
+    _ = win.SetConsoleOutputCP(65001);
+}
+
 pub fn restoreConsole(prev: u32) void {
     if (builtin.os.tag != .windows or prev == 0) return;
     _ = win.SetConsoleOutputCP(prev);

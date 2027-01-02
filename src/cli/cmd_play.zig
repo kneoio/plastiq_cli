@@ -290,6 +290,7 @@ pub fn eqBars(n: usize) []const u8 {
 }
 
 fn drawEq(ctx: *main.Ctx, engine: *core.engine.Engine, sel: usize) !void {
+    term_mod.keepUtf8();
     const gpa = ctx.gpa;
     const cols_raw = term_mod.cols();
     const cols: usize = if (cols_raw > 20) @intCast(cols_raw - 1) else 100;
@@ -358,6 +359,7 @@ fn partBytes(io: std.Io, path: []const u8) u64 {
 }
 
 fn drawStatus(ctx: *main.Ctx, p: *core.player.Player, flash: []const u8, meter: *const Meter, volume: u32, frame: usize, signed_in: bool) !void {
+    term_mod.keepUtf8();
     const gpa = ctx.gpa;
     const st = p.state();
     const cur = p.current() orelse return;
@@ -727,6 +729,7 @@ fn chooseSource(ctx: *main.Ctx, svc: *services.Services, player: ?*core.player.P
             const rows: usize = 14;
             const first = if (sel >= rows) sel + 1 - rows else 0;
             try ctx.out.writeAll("\x1b[H\x1b[J");
+            term_mod.keepUtf8();
             const grey = if (truecolor()) "\x1b[38;2;162;164;171m" else "\x1b[38;5;248m";
             try ctx.out.print("{s}\x1b[1;7m Choose source \x1b[0m\r\n\r\n{s}\x1b[1mCloud\x1b[0m\r\n", .{ grey, sourceColor(.cloud) });
             for (entries.items, 0..) |e, i| {
