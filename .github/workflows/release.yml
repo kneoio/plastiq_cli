@@ -52,6 +52,19 @@ jobs:
           $version = [regex]::Match((Get-Content build.zig.zon -Raw), '\.version = "([^"]+)"').Groups[1].Value
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$version" packaging\windows\plastiq.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test the installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = [regex]::Match((Get-Content build.zig.zon -Raw), '\.version = "([^"]+)"').Groups[1].Value
+          $setup = Start-Process dist\plastiq-windows-x86_64-setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "setup exit code $($setup.ExitCode)" }
+          $app = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8B1E5C2A-6F3D-4E7B-9A41-2D0C7F5B8E13}_is1'
+          if ($app.DisplayVersion -ne $version) { throw "installed $($app.DisplayVersion), expected $version" }
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          pwsh -NoProfile -Command '$c = Get-Command plastiq -ErrorAction Stop; $c.Source; plastiq help; exit $LASTEXITCODE'
+          if ($LASTEXITCODE -ne 0) { throw "plastiq help exit code $LASTEXITCODE" }
+          Write-Host "installed $($app.DisplayVersion)"
       - name: Debian package
         if: runner.os == 'Linux'
         shell: bash
